@@ -174,6 +174,9 @@ export function registerRoutes(router, { manager, auth, settings, firmware }) {
     return manager.submit(deviceOnly(ctx.params.id), 'mac.search', body);
   });
 
+  // 用户在别处 (原厂页面) 保存过了: 清掉"有未保存的修改"的提醒
+  router.post('/api/devices/:id/unsaved/dismiss', (ctx) => ok({ device: manager.dismissUnsaved(deviceOnly(ctx.params.id)) }));
+
   router.post('/api/devices/:id/restore', async (ctx) => {
     const id = deviceOnly(ctx.params.id);
     if (firmware.status(id).state === 'running') throw new AppError('这台设备正在升级固件，不能还原配置', 'BUSY');

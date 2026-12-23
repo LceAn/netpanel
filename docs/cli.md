@@ -65,14 +65,18 @@ switchctl --device 客厅交换机 port set --ports 5,6 --speed 100f
 | `devices enable\|disable <设备>` | 启用 / 停用后台轮询 |
 | `devices test <设备>` | 用保存的账号密码重新连接并识别 |
 | `devices set <设备> [--name] [--url] [--user] [--password] [--tags] [--notes] [--interval <秒>\|default]` | 修改绑定信息 |
+| `unsaved [设备]` | 哪些设备有改过但还没保存的修改（见[未保存的修改](#未保存的修改)）。不带参数时列出全部 |
+| `unsaved dismiss <设备>` | 已经在原厂页面上保存过了：清掉"有未保存的修改"的提醒 |
 
 **面板在运行时也可以用这些命令**：面板每次读写数据文件之前都会核对文件有没有变过，所以命令行添加的设备会立刻出现在面板里并开始轮询，停用 / 启用 / 删除同理。
+
+`devices list` 里的"状态"和"端口"两列是给面板进程里的轮询结果留的位置，命令行是另一个进程，看不到那份内存里的状态，所以目前总是显示 `未轮询 0/N`（面板没在运行时也是这样）。要看设备的实际状态用 `status`——它会真的连一次设备。
 
 ### 读取设备
 
 | 命令 | 输出 |
 |---|---|
-| `status` | 设备信息和各端口状态（链路、收发速率、VLAN、汇聚组） |
+| `status` | 设备信息和各端口状态（链路、收发速率、VLAN、汇聚组）。绑定的设备如果改完配置要另外保存，还会有一行「未保存的修改」 |
 | `ports` | 端口配置（状态、速率 / 双工、实际链路、流控、汇聚组） |
 | `stats [--port N]` | 全部端口的收发包计数；指定 `--port` 时是该端口的报文明细 |
 | `vlans` | 802.1Q VLAN 表与 PVID 表 |
@@ -97,6 +101,35 @@ switchctl --device 客厅交换机 port set --ports 5,6 --speed 100f
 | `op <操作> [键=值 …]` | 提交任意一个规范操作（见 [architecture.md](architecture.md) 的操作表）。值按数字 / `true` / `false` / 字符串解析，带逗号的写成列表：`untagged=5,6` |
 
 端口列表支持逗号和区间：`1,3-5,8`。
+
+### 未保存的修改
+
+TL-SG2008D 这一代交换机改完配置只改了运行配置，要另外 `save` 才会写进 FLASH；在那之前重启或断电，修改就丢了。所以对这类设备，每个改动配置的命令成功之后都会提醒一句：
+
+```
+$ switchctl --device 客厅交换机 port set --ports 5,6 --speed 100f
+设置成功
+这处修改还没保存到 FLASH, 重启或断电后会丢失。用 switchctl save 保存。
+$ switchctl --device 客厅交换机 save
+设置成功
+```
+
+想不起来改过哪些、还没保存的：
+
+```
+$ switchctl unsaved
+客厅交换机  2 处, 最早 3 小时前, 最近 12 分钟前
+  批量配置端口  12 分钟前
+  设置环回保护  3 小时前
+
+用 switchctl save 保存到 FLASH; 已经在原厂页面上保存过了的话, 用 switchctl unsaved dismiss 清掉提醒。
+```
+
+这份记录保存在面板的数据目录里，界面和命令行共用，面板重启后也还在。在原厂页面上保存过了，面板无从知道，用 `unsaved dismiss` 清掉提醒。完整规则见 [api.md](api.md#未保存的修改)。
+
+`--url` 方式不经过面板，没有这份记录，也就没有提醒。
+
+`--json` 输出里：`status` 带 `unsaved`（没有未保存的修改时为 `null`；不需要另外保存的设备和 `--url` 方式没有这个字段）；`devices list` 的每台设备带 `needsSave` 和 `unsaved`；`unsaved` 输出 `{ devices: [{ id, name, unsaved }] }`。
 
 ## 危险操作的确认
 
@@ -127,9 +160,9 @@ $ switchctl devices add 客厅交换机 http://192.168.2.20 --user admin --tags 
 已绑定 客厅交换机 (d_3a28ecb3bd): TL-SG2008D, 8 个端口, 固件 1.8.1 Build 20260401 Rel.61276
 
 $ switchctl devices list
-名称          id            地址             型号        状态  端口  标签
+名称          id            地址             型号        状态    端口  标签
 ------------  ------------  ---------------  ----------  ----  ----  --------
-客厅交换机    d_3a28ecb3bd  192.168.2.20     TL-SG2008D  在线  8/8   家里,客厅
+客厅交换机    d_3a28ecb3bd  192.168.2.20     TL-SG2008D  未轮询  0/8   家里,客厅
 ```
 
 `status`：
@@ -145,6 +178,7 @@ MAC       …
 管理地址  192.168.2.20 (DHCP)
 运行时间  11 天 4 小时 34 分 13 秒
 云管理    已启用, 已连接
+未保存的修改  无
 
 端口  状态          接收      发送       VLAN  LAG
 ----  ------------  --------  ---------  ----  -----
@@ -159,15 +193,6 @@ MAC       …
 ```
 $ switchctl --url http://192.168.2.21 --user admin --password "$SW_PASS" --json status \
     | jq '.overview.ports[] | select(.speedAct == 0) | .id'
-```
-
-修改端口并保存：
-
-```
-$ switchctl --device 客厅交换机 port set --ports 5,6 --speed 100f
-设置成功
-$ switchctl --device 客厅交换机 save
-设置成功
 ```
 
 每天凌晨备份所有设备的配置：

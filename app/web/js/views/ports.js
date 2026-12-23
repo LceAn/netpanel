@@ -2,7 +2,7 @@
 
 import { h } from '../dom.js';
 import { card, badge, button, portChips, select, table, notes, loading, errorState, actions, field } from '../ui.js';
-import { SPEED_CFG, SPEED_ACT, ONOFF, linkTone, packets, full, PKT_TYPES } from '../labels.js';
+import { SPEED_CFG, SPEED_ACT, ONOFF, linkTone, packets, full, PKT_TYPES, portRanges } from '../labels.js';
 import { dataPage } from './shared.js';
 
 const SPEED_OPTIONS = Object.entries(SPEED_CFG).filter(([v]) => Number(v) >= 1).map(([v, label]) => [Number(v), label]);
@@ -35,9 +35,16 @@ export const config = {
             actions(button('应用', {
               variant: 'primary', icon: 'check',
               onClick: async () => {
+                const disable = Number(state.value) === 0;
                 const res = await t.apply('port.settings',
                   { ports: chips.value, state: Number(state.value), speed: Number(speed.value), flow: Number(flow.value) },
-                  { success: '端口配置已应用' });
+                  {
+                    success: '端口配置已应用',
+                    // 禁用端口会立刻断开链路: 与概览页的快捷设置、命令行的 port disable 一样, 先确认
+                    confirm: disable
+                      ? { title: `禁用端口 ${portRanges(chips.value)}？`, message: '关闭端口会立即断开这些端口上的链路。如果其中有正在使用的管理链路（面板就是通过它连接交换机的），本面板会随之失联，需要从其它端口重新连接。', confirmText: '禁用' }
+                      : undefined,
+                  });
                 if (res) chips.set([]);
               },
             }))),

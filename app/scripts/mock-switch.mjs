@@ -128,6 +128,12 @@ const RESULT_PAGE = {
 /** 真机对写请求的响应: HTML, 并关闭连接。 */
 const HTML_HEADERS = { 'Content-Type': 'text/html', Connection: 'close' };
 
+/** 写操作成功时的提示。个别接口的说法不同。 */
+const SUCCESS_TIP = {
+  // 真机上没执行过保存; 依据是原厂"保存配置"页面的脚本只把 "Operation successful." 当成功, 别的提示都显示成"保存配置失败"
+  savingconfig: 'Operation successful.',
+};
+
 export class MockSwitch {
   /**
    * @param {{ user?: string, password?: string, variant?: number, profile?: string, newFirmware?: boolean, log?: Function }} opts
@@ -684,7 +690,7 @@ export class MockSwitch {
       // 与真机一致 (实测): 写操作返回对应的功能页, tip 是 "操作成功"
       this.#liveOverview(now);
       this.#liveStats(now);
-      return res.writeHead(200, HTML_HEADERS).end(this.page(RESULT_PAGE[name] ?? 'MainRpm', '操作成功'));
+      return res.writeHead(200, HTML_HEADERS).end(this.page(RESULT_PAGE[name] ?? 'MainRpm', SUCCESS_TIP[name] ?? '操作成功'));
     }
 
     // ── 只读页面 ──

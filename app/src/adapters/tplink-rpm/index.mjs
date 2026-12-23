@@ -5,6 +5,7 @@
 
 import { defineAdapter } from '../../core/adapter.mjs';
 import { AppError, SwitchError } from '../../core/errors.mjs';
+import { OPS } from '../../core/ops.mjs';
 import { RpmClient } from './client.mjs';
 import { PAGES } from './pages.mjs';
 import { BUILD, TID } from './ops.mjs';
@@ -12,6 +13,14 @@ import { BUILD, TID } from './ops.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const textOf = (result) => result.body.toString('utf8').trim();
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+
+/** 设备在响应页的 tip 里报告结果, 成败要看它说了什么, 不能"回了话就算成功"。
+ *  实测 (中文界面的固件) 的成功提示是 "操作成功", 各类操作都一样; 原厂"保存配置"页面的脚本只把 "Operation successful." 当成功。
+ *  认不出的提示按"没有接受"处理并带上设备原话 —— 把成功误报成失败只是吓一跳, 把失败报成成功才会让人以为配置改了。
+ *  带结果模型的操作 (MAC 搜索、线缆检测) 的 tip 是说明文字, 例如 "未找到MAC地址", 不算失败 —— 结果看 data。 */
+const DONE = /成功|\bsucc/i; // 成功 / success / successful / succeeded (不含 unsuccessful)
+const accepted = (tip, hasResult = false) => !tip || hasResult || DONE.test(tip);
+const rejected = (tip) => new SwitchError(`交换机没有接受这次操作：${tip}`, 'REJECTED', { tip });
 
 /** 这一代固件的登录页特征 (不带凭据也能看到)。 */
 const LOGIN_SIGNATURE = /var\s+logonInfo\s*=\s*new\s+Array/;
@@ -117,7 +126,11 @@ function create({ url, credentials, options = {} }) {
     client,
     read: (key) => client.read(key),
     readStats: (port) => client.readStats(port),
-    submit: (op, params, ctx) => client.submit(op, params, ctx),
+    async submit(op, params, ctx) {
+      const result = await client.submit(op, params, ctx);
+      if (!result.disconnected && !accepted(result.tip, !!OPS[op]?.result)) throw rejected(result.tip);
+      return result;
+    },
     ping: () => client.ping(),
     identify: () => identify(client),
     logout: () => client.logout(),
@@ -144,6 +157,8 @@ function create({ url, credentials, options = {} }) {
         path: 'conf_restore.cgi', method: 'POST', send: 'query', fields: [['token', TID]], expectDisconnect: true,
         file: { name: 'configfile', filename: name, data: file.data },
       });
+      // 设备回了话而不是断开连接: 它多半是在说这个文件不能用 (例如"配置文件格式不正确")
+      if (!result.disconnected && !accepted(result.tip)) throw rejected(result.tip);
       return { tip: result.tip, disconnected: result.disconnected };
     },
 
@@ -160,7 +175,8 @@ export const rpmAdapter = defineAdapter({
   reads: Object.keys(PAGES).filter((key) => key !== 'macSearch'),
   // 能写的操作 = 规范操作里全部 (这套规范就是从这一代固件提炼出来的)
   writes: Object.keys(BUILD),
-  features: ['statsDetail', 'backup', 'restore', 'firmwareLocal', 'firmwareOnline', 'firmwareCheck', 'reboot', 'reset'],
+  // needsSave: 这一代固件改完配置只改了运行配置, 要"保存配置" (写 FLASH) 才能在重启后保留 (原厂的重启页面默认勾着"保存配置")
+  features: ['statsDetail', 'backup', 'restore', 'firmwareLocal', 'firmwareOnline', 'firmwareCheck', 'reboot', 'reset', 'needsSave'],
   probe,
   create,
 });

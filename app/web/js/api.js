@@ -92,6 +92,8 @@ export const api = {
       ping: () => get(`${base}/ping`),
       op: (op, params) => post(`${base}/op`, { op, params }),
       macSearch: (params) => post(`${base}/mac-search`, params),
+      /** 用户在别处 (原厂页面) 保存过了: 清掉"有未保存的修改"的提醒。返回这台设备最新的描述。 */
+      unsavedDismiss: async () => (await post(`${base}/unsaved/dismiss`)).device,
       history: async () => (await get(`${base}/history`)).history,
       refresh: () => post(`${base}/refresh`),
       firmwareCheck: () => post(`${base}/firmware/check`),

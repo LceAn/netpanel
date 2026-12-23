@@ -4,12 +4,14 @@
 //  - 为每台设备维持一个常驻连接 (密码从保险箱解密后只在内存里使用);
 //  - 在后台轮询每台设备并缓存结果 —— 界面和指标读缓存, 不再由每个浏览器标签页各自去打设备;
 //  - 维护每台设备的健康状态 (在线 / 离线 / 凭据失效 / 出错 / 已停用) 和流量历史;
+//  - 对"改完要另外保存"的设备, 记下它有哪些修改还没保存 (core/store/unsaved.mjs);
 //  - 添加 / 修改 / 删除设备时负责识别设备, 并同步调整连接和轮询。
 //
 // 单台设备出任何问题都只影响它自己的状态, 不会影响面板的登录态或其它设备。
 
 import { EventEmitter } from 'node:events';
 import { AppError } from './errors.mjs';
+import { OPS } from './ops.mjs';
 import { backup as backupDevice, checkFirmware as checkDeviceFirmware, requireFeature, requireRead, readPages, restore as restoreDevice, runOp } from './device-service.mjs';
 import { normalizeUrl } from './store/devices.mjs';
 
@@ -49,13 +51,14 @@ export class DeviceManager extends EventEmitter {
   #queue = [];
 
   /**
-   * @param {{ store: object, adapters: object, settings: object, concurrency?: number, historySize?: number, log?: Function }} opts
+   * @param {{ store: object, adapters: object, settings: object, unsaved?: object, concurrency?: number, historySize?: number, log?: Function }} opts
    */
-  constructor({ store, adapters, settings, concurrency = 3, historySize = 240, log = () => {} }) {
+  constructor({ store, adapters, settings, unsaved = null, concurrency = 3, historySize = 240, log = () => {} }) {
     super();
     this.store = store;
     this.adapters = adapters;
     this.settings = settings;
+    this.unsaved = unsaved; // 未保存的修改的记录 (core/store/unsaved.mjs); 没有提供就不跟踪
     this.concurrency = concurrency; // 同时轮询的设备数上限: 设备多了以后别把面板主机和接入交换机压垮
     this.historySize = historySize;
     this.log = log;
@@ -82,6 +85,7 @@ export class DeviceManager extends EventEmitter {
         lastStatsAt: 0,
         lastSampleAt: 0,
         print: null, // 建立连接时设备记录的指纹 (#fingerprint), 用来发现连接参数被改过
+        lastUptime: null, // 上一次轮询到的运行时间 (秒), 用来发现设备重启过
         paused: rec.enabled === false, // 已停用: 轮询暂停, 再次启用时由 #adopt() 恢复
       };
       this.#rt.set(id, rt);
@@ -174,8 +178,8 @@ export class DeviceManager extends EventEmitter {
       this.emit('change', rt.id);
       return result;
     } catch (err) {
-      // 参数不合法、操作不支持这类"面板侧"的错误不改变设备的健康状态
-      if (err instanceof AppError && ['BAD_PARAM', 'UNSUPPORTED', 'NOT_FOUND', 'BUSY', 'CONFLICT'].includes(err.code)) throw err;
+      // 参数不合法、操作不支持、设备明确拒绝这类"没有改动设备"的错误不改变设备的健康状态
+      if (err instanceof AppError && ['BAD_PARAM', 'UNSUPPORTED', 'NOT_FOUND', 'BUSY', 'CONFLICT', 'REJECTED'].includes(err.code)) throw err;
       rt.health = healthOf(err);
       rt.lastError = err.message;
       this.emit('change', rt.id);
@@ -278,6 +282,7 @@ export class DeviceManager extends EventEmitter {
         const connection = await this.#connect(rt);
         const overview = (await connection.read('overview')).data;
         rt.overview = overview;
+        this.#checkReboot(rt, overview);
         rt.health = HEALTH.ONLINE;
         rt.lastOk = Date.now();
         rt.lastError = null;
@@ -302,6 +307,48 @@ export class DeviceManager extends EventEmitter {
       this.#schedule(rt, Math.max(1000, this.#interval(rt, 'pollIntervalSec') * 1000 - (Date.now() - started)));
     }
     this.emit('change', rt.id);
+  }
+
+  // ── 未保存的修改 ────────────────────────────────────────────────────
+
+  /** 设备重启过了 —— 不是面板经手的那种 (断电、在原厂页面上重启、固件升级后自己重启):
+   *  运行配置回到了启动时的配置, 之前没保存的修改已经不存在了。
+   *  判断依据是运行时间: 比上一次轮询到的短; 或者这是面板启动后第一次读到运行时间, 而设备的开机时刻晚于最早的那处修改。 */
+  #checkReboot(rt, overview) {
+    const uptime = overview?.device?.uptime;
+    const entry = this.unsaved?.get(rt.id);
+    if (entry && uptime != null) {
+      const bootedAfterChange = rt.lastUptime == null && Date.now() - uptime * 1000 - 60_000 > entry.since;
+      if (bootedAfterChange || uptime < rt.lastUptime) {
+        this.log(`[device ${rt.id}] 设备重启过, 之前未保存的修改已不存在`);
+        this.unsaved.clear(rt.id);
+      }
+    }
+    rt.lastUptime = uptime ?? null;
+  }
+
+  /** 一个写操作成功之后: 记下 (或清掉) 这台设备未保存的修改。 */
+  #recordChange(rt, adapter, op) {
+    if (!this.unsaved || !adapter.features.includes('needsSave')) return;
+    const def = OPS[op];
+    if (def?.settles) this.unsaved.clear(rt.id);
+    else if (def && !def.transient) this.unsaved.add(rt.id, op, def.title);
+    this.emit('change', rt.id);
+  }
+
+  /** 未保存的修改。只有"改完要另外保存"的设备才有, 其余设备和没有未保存的修改时都是 null。 */
+  #unsavedOf(rec, adapter) {
+    if (!this.unsaved || !adapter.features.includes('needsSave')) return null;
+    const entry = this.unsaved.get(rec.id);
+    return entry ? { ...entry, ops: entry.ops.map((o) => ({ ...o })) } : null;
+  }
+
+  /** 用户在别处保存过了 (例如原厂页面) —— 面板无从知道, 由用户来清掉提醒。 */
+  dismissUnsaved(id) {
+    const rt = this.#rtFor(id);
+    this.unsaved?.clear(id);
+    this.emit('change', rt.id);
+    return this.describe(id);
   }
 
   /** 从概览数据里记下设备的型号 / 固件 / 端口数 (第一次轮询, 或者设备换过固件之后)。 */
@@ -408,6 +455,7 @@ export class DeviceManager extends EventEmitter {
     clearTimeout(rt.timer);
     await this.#drop(rt);
     this.store.remove(id);
+    this.unsaved?.clear(id);
     this.#rt.delete(id);
     this.emit('removed', id);
   }
@@ -452,6 +500,10 @@ export class DeviceManager extends EventEmitter {
       txKbps: sum(ports, 'txKbps'),
       uptime: overview?.device?.uptime ?? null,
       cloud: overview?.cloud ?? null,
+      /** 这台设备改完配置是否要另外保存 (适配器能力 needsSave)。 */
+      needsSave: adapter.features.includes('needsSave'),
+      /** 还没保存到设备的修改 { since, last, ops: [{ at, op, title }] }; 不需要保存的设备和没有未保存的修改时为 null。 */
+      unsaved: this.#unsavedOf(rec, adapter),
       /** 端口小图用的紧凑状态。 */
       portStates: ports.map((p) => ({ id: p.id, enabled: !!p.enabled, speedAct: p.speedAct || 0 })),
       capabilities: { reads: [...adapter.reads], writes: [...adapter.writes], features: [...adapter.features] },
@@ -544,7 +596,9 @@ export class DeviceManager extends EventEmitter {
 
   async submit(id, op, params) {
     const { rt, adapter } = this.#parts(id);
-    return this.#use(rt, (connection) => runOp(connection, adapter, op, params));
+    const result = await this.#use(rt, (connection) => runOp(connection, adapter, op, params));
+    this.#recordChange(rt, adapter, op); // 走到这里说明设备接受了
+    return result;
   }
 
   async ping(id) {
@@ -560,7 +614,9 @@ export class DeviceManager extends EventEmitter {
 
   async restore(id, file) {
     const { rt, adapter } = this.#parts(id);
-    return this.#use(rt, (connection) => restoreDevice(connection, adapter, file));
+    const result = await this.#use(rt, (connection) => restoreDevice(connection, adapter, file));
+    this.unsaved?.clear(id); // 还原后设备带着还原出来的配置重启, 之前没保存的修改不复存在
+    return result;
   }
 
   async checkFirmware(id) {

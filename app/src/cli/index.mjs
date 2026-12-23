@@ -50,6 +50,8 @@ export const USAGE = `NetPanel 命令行 switchctl
   devices enable|disable <设备>  启用 / 停用后台轮询
   devices test <设备>            用保存的账号密码重新连接并识别
   devices set <设备>             修改绑定信息: [--name ..] [--url ..] [--user ..] [--password ..] [--tags ..] [--notes ..] [--interval ..]
+  unsaved [设备]                 哪些设备有改过但还没保存的修改 (重启或断电后会丢失)
+  unsaved dismiss <设备>         清掉"有未保存的修改"的提醒 (已经在原厂页面上保存过了)
 
 读取设备:
   status                         设备信息和各端口状态
@@ -82,7 +84,7 @@ export const USAGE = `NetPanel 命令行 switchctl
 
 const FLAGS = new Set(['json', 'yes', 'quiet', 'rotate', 'no-save', 'help']);
 /** 第一个词本身不是命令、要和第二个词合起来才是命令的。 */
-const TWO_WORD = new Set(['devices', 'user', 'port', 'firmware']);
+const TWO_WORD = new Set(['devices', 'user', 'port', 'firmware', 'unsaved']);
 const SHORT = { y: 'yes', h: 'help' };
 
 /** 解析命令行参数: --key value / --key=value / 单字母开关; `--` 之后的内容都当作位置参数。 */
@@ -195,7 +197,9 @@ export async function runCli(argv, { env = process.env, stdin = process.stdin, s
     return 2;
   }
   const [command, sub, ...rest] = opts._;
-  const cmd = TWO_WORD.has(command) ? `${command} ${sub ?? ''}`.trim() : command; // devices add / port set / firmware check …
+  // devices add / port set / firmware check … 这些要两个词才是命令; 例外是 unsaved —— 它自己就是命令 (后面可以直接跟设备名), 只有第二个词是 dismiss 时才是子命令
+  const twoWord = TWO_WORD.has(command) && !(command === 'unsaved' && sub !== 'dismiss');
+  const cmd = twoWord ? `${command} ${sub ?? ''}`.trim() : command;
   let ctx = null;
   // 多词命令 (devices add / port set …) 之后的都是位置参数; 单词命令的第二个词就是第一个位置参数
   const positional = cmd === command ? [sub, ...rest].filter((x) => x !== undefined) : rest;
@@ -403,9 +407,61 @@ command('devices list', async (io) => {
   }
   io.say(table(
     ['名称', 'id', '地址', '型号', '状态', '端口', '标签'],
-    devices.map((d) => [d.name, d.id, d.url.replace(/^https?:\/\//, ''), d.model ?? '—', HEALTH_TEXT[d.health] ?? d.health, `${d.portsUp}/${d.portCount ?? '?'}`, (d.tags ?? []).join(',') || '—']),
+    devices.map((d) => [d.name, d.id, d.url.replace(/^https?:\/\//, ''), d.model ?? '—', (HEALTH_TEXT[d.health] ?? d.health) + (d.unsaved ? ' (有未保存的修改)' : ''), `${d.portsUp}/${d.portCount ?? '?'}`, (d.tags ?? []).join(',') || '—']),
   ));
   io.say('\n(状态来自后台轮询; 面板没在运行时不会更新, 用 devices test 实际连一次)');
+  return undefined;
+});
+
+/** "3 分钟前" 这样的相对时间。 */
+export function ago(at, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 60) return `${s} 秒前`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} 小时前`;
+  return `${Math.round(h / 24)} 天前`;
+}
+
+/** 运行时间 (秒) → "11 天 4 小时 34 分 13 秒", 和界面上的写法一致。设备自己给的文字是英文的 ("11 day - 4 hour - …")。 */
+export function uptimeText(seconds) {
+  if (seconds == null || !Number.isFinite(seconds)) return null;
+  const t = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(t / 86400)} 天 ${Math.floor((t % 86400) / 3600)} 小时 ${Math.floor((t % 3600) / 60)} 分 ${t % 60} 秒`;
+}
+
+command('unsaved', async (io, [key]) => {
+  const { manager } = openData(io);
+  const picked = key !== undefined || io.opts.device !== undefined
+    ? [findDevice({ manager }, need(io.opts.device ?? key, '设备 (名称或 --device)'))]
+    : manager.list();
+  const tracked = picked.filter((d) => d.needsSave); // 不需要另外保存的设备不在这份名单里
+  if (io.json) return { devices: tracked.map((d) => ({ id: d.id, name: d.name, unsaved: d.unsaved })) };
+  if (!tracked.length) {
+    io.say(key === undefined && io.opts.device === undefined ? '绑定的设备改完配置都不需要另外保存。' : '这台设备改完配置不需要另外保存。');
+    return undefined;
+  }
+  const pending = tracked.filter((d) => d.unsaved);
+  if (!pending.length) {
+    io.say('没有改过但还没保存的修改。');
+    return undefined;
+  }
+  for (const d of pending) {
+    const u = d.unsaved;
+    io.say(`${d.name}  ${u.ops.length} 处, 最早 ${ago(u.since)}, 最近 ${ago(u.last)}`);
+    for (const o of [...u.ops].slice(-5).reverse()) io.say(`  ${o.title}  ${ago(o.at)}`);
+  }
+  io.say('\n用 switchctl save 保存到 FLASH; 已经在原厂页面上保存过了的话, 用 switchctl unsaved dismiss 清掉提醒。');
+  return undefined;
+});
+
+command('unsaved dismiss', async (io, [key]) => {
+  const { manager } = openData(io);
+  const device = findDevice({ manager }, need(io.opts.device ?? key, '设备 (名称或 --device)'));
+  const updated = manager.dismissUnsaved(device.id);
+  if (io.json) return updated;
+  if (!io.opts.quiet) io.say(`${updated.name}: 已清掉"有未保存的修改"的提醒`);
   return undefined;
 });
 
@@ -507,6 +563,7 @@ async function openTarget(io, positional) {
     const target = {
       label: url,
       adapter,
+      describe: null, // 不经过面板, 不知道这台设备有哪些修改还没保存
       read: async (key) => (await connection.read(key)).data,
       readStats: (port) => connection.readStats(port),
       submit: (op, params) => runOp(connection, adapter, op, params),
@@ -530,6 +587,7 @@ async function openTarget(io, positional) {
     label: device.name,
     adapter: parts.adapters.get(device.adapter),
     device,
+    describe: () => manager.describe(device.id), // 改过配置之后"未保存的修改"会变, 所以每次现取
     read: async (key) => (await manager.read(device.id, key, { live: true })).data,
     readStats: (port) => manager.readStats(device.id, port),
     submit: (op, params) => manager.submit(device.id, op, params),
@@ -553,8 +611,10 @@ const portState = (p) => (!p.enabled ? '禁用' : p.speedAct ? SPEED[p.speedAct]
 
 command('status', (io, [device]) => withTarget(io, async (t) => {
   const [overview, system] = await Promise.all([t.read('overview'), t.adapter.reads.includes('system') ? t.read('system') : Promise.resolve(null)]);
-  if (io.json) return { overview, system };
+  const bound = t.describe?.() ?? null; // 绑定在面板里的设备: 面板记着它有哪些修改还没保存
+  if (io.json) return { overview, system, ...(bound?.needsSave ? { unsaved: bound.unsaved } : {}) };
   const d = overview.device;
+  const u = bound?.unsaved;
   io.say(kv([
     ['设备', t.device ? `${t.device.name}  ${t.device.url}` : t.label],
     ['型号', [d.model, system?.model && system.model !== d.model ? system.model : ''].filter(Boolean).join(' / ') || '—'],
@@ -566,8 +626,10 @@ command('status', (io, [device]) => withTarget(io, async (t) => {
     ['子网掩码', d.netmask || '—'],
     ['网关', d.gateway || '—'],
     ['DNS', d.dns ? `${d.dns}${d.dnsAuto ? ' (自动)' : ''}` : '—'],
-    ['运行时间', d.uptimeText || '—'],
+    ['运行时间', uptimeText(d.uptime) ?? d.uptimeText ?? '—'],
     ['云管理', overview.cloud.enabled ? (overview.cloud.connected ? '已启用, 已连接' : '已启用, 未连接') : '未启用'],
+    // 直接用 --url 操作时面板不知道哪些修改没保存, 所以只在绑定到面板的设备上显示这一行
+    ...(bound?.needsSave ? [['未保存的修改', u ? `有 (${u.ops.length} 处, 最近 ${ago(u.last)}: ${u.ops.at(-1).title})` : '无']] : []),
   ]));
   io.say(`\n${table(
     ['端口', '状态', '接收', '发送', 'VLAN', 'LAG'],
@@ -725,7 +787,11 @@ async function submit(io, op, params) {
     await guard(io, op, full, t.label);
     const res = await t.submit(op, full);
     if (io.json) return res;
-    if (!io.opts.quiet) io.say(res.tip || `完成: ${OPS[op]?.title ?? op}`);
+    if (!io.opts.quiet) {
+      io.say(res.tip || `完成: ${OPS[op]?.title ?? op}`);
+      // 这类设备改完只改了运行配置: 不另外保存, 重启或断电后就丢了
+      if (t.adapter.features.includes('needsSave') && !def.transient && !def.settles) io.warn('这处修改还没保存到 FLASH, 重启或断电后会丢失。用 switchctl save 保存。');
+    }
     return undefined;
   });
 }
@@ -778,7 +844,7 @@ command('restore', (io, [file]) => withTarget(io, async (t) => {
   await confirm(io, `用「${name}」覆盖「${t.label}」上的当前配置? 还原后设备会重启。`);
   const res = await t.restore({ name, data });
   if (io.json) return res;
-  io.say(res.tip || '配置已还原, 设备正在重启');
+  io.say('配置已还原, 设备正在重启'); // 文件有问题时设备会给出失败提示, 上面已经报错了
   return undefined;
 }));
 

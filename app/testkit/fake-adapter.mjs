@@ -4,7 +4,10 @@
 import { defineAdapter } from '../src/core/adapter.mjs';
 import { AppError, SwitchError } from '../src/core/errors.mjs';
 
-export function makeWorld() {
+/**
+ * @param {{ features?: string[], writes?: string[] }} [opts]  适配器声明的能力和可写的操作 (默认只能改环回保护)
+ */
+export function makeWorld({ features = ['statsDetail'], writes = ['loop.set'] } = {}) {
   const devices = new Map(); // url → 设备状态
   const connections = [];
 
@@ -15,6 +18,8 @@ export function makeWorld() {
     model: 'FAKE-8',
     online: true,
     loginPage: true,
+    uptime: 100, // 运行时间 (秒); 测试可以改它来模拟设备重启
+    reject: null, // 设备拒绝哪个操作 (在响应里给出失败提示)
     reads: [],
     submits: [],
     logins: 0,
@@ -29,8 +34,8 @@ export function makeWorld() {
     name: '假交换机',
     maturity: 'verified',
     reads: ['overview', 'stats', 'system', 'loop'],
-    writes: ['loop.set'],
-    features: ['statsDetail'],
+    writes,
+    features,
     async probe({ url }) {
       const d = devices.get(url);
       return !!d && d.loginPage;
@@ -48,7 +53,7 @@ export function makeWorld() {
           await guard();
           d.reads.push(key);
           if (key === 'overview') {
-            return { data: { device: { model: d.model, firmware: 'fw-1.0', mac: '02:00:00:00:00:01', uptime: 100 }, cloud: { enabled: false, connected: false }, ports: d.ports }, tip: '' };
+            return { data: { device: { model: d.model, firmware: 'fw-1.0', mac: '02:00:00:00:00:01', uptime: d.uptime }, cloud: { enabled: false, connected: false }, ports: d.ports }, tip: '' };
           }
           if (key === 'stats') return { data: { ports: d.ports.map((p) => ({ id: p.id, rxGood: 1, txGood: 2 })) }, tip: '' };
           if (key === 'system') return { data: { model: d.model, firmware: 'fw-1.0' }, tip: '' };
@@ -61,6 +66,7 @@ export function makeWorld() {
         },
         async submit(op, params) {
           await guard();
+          if (d.reject === op) throw new SwitchError('交换机没有接受这次操作：设置失败', 'REJECTED');
           d.submits.push([op, params]);
           return { tip: 'ok', disconnected: false, vars: {}, data: undefined };
         },

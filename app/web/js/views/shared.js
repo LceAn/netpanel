@@ -5,8 +5,6 @@ import { pageHead, loading, errorState } from '../ui.js';
 
 const arr = (x) => (x === null || x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
-const FAILING = /失败|错误|不合法|无效|超时|不允许|已满|冲突/;
-
 /** 执行白名单里的一个写操作。
  *  spec 存在时先弹确认框 (危险操作后端也要求 params.confirm === true)。
  *  done 在成功后调用, 用来把 res.fresh 合并回页面数据。失败只弹提示, 返回 null。 */
@@ -18,8 +16,10 @@ export async function applyOp(ctx, op, params, { confirm: spec, success = '已�
   }
   try {
     const res = await ctx.api.op(op, sent);
-    if (!quiet) toast(res.tip || success, res.tip && FAILING.test(res.tip) ? 'error' : 'ok');
+    // 交换机在提示里说"没接受"时后端直接报错 (走下面的 catch), 所以走到这里的一定是成功
+    if (!quiet) toast(res.tip || success, 'ok');
     done?.(res);
+    await ctx.refreshDevices?.(); // 改过配置之后"未保存的修改"变了: 顶部的提醒条和侧边栏要跟着更新
     return res;
   } catch (err) {
     toastError(err);

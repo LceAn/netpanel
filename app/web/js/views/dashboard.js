@@ -8,6 +8,7 @@ import { ago, rate, uptimeShort } from '../labels.js';
 const POLL_MS = 5000;
 const VIEW_KEY = 'netpanel.dashboard.view';
 const MAX_MINI_PORTS = 48;
+const UNSAVED_TITLE = '有修改还没保存到交换机, 重启或断电后会丢失';
 
 const HEALTH_TEXT = {
   online: () => null,
@@ -62,6 +63,7 @@ function deviceCard(d, { onOpen, onEdit }) {
       badge(HEALTH_BADGE[kind][0], tone, { dot: kind !== 'disabled' }),
       h('h3', { class: 'd-name' }, d.name),
       exp ? badge('实验性适配器', 'warn', { title: '这个适配器还没有在真机上验证过' }) : null,
+      d.unsaved ? badge('有未保存的修改', 'warn', { dot: true, title: UNSAVED_TITLE }) : null,
       h('span', { class: 'spacer' }),
       kind === 'auth' || kind === 'offline' ? button('处理', { size: 'sm', icon: 'settings', onClick: onEdit, stop: true, fk: `edit:${d.id}` }) : null),
     h('div', { class: 'd-sub' }, d.model ?? '未知型号', ' · ', h('span', { class: 'mono' }, d.url.replace(/^https?:\/\//, '')), d.firmware ? h('span', { class: 'muted' }, ` · ${d.firmware}`) : null),
@@ -81,7 +83,7 @@ function deviceRow(d, { onOpen, onEdit }) {
   const kind = healthKind(d);
   return h('tr', { class: `is-${kind}`, onclick: onOpen },
     h('td', null, badge(HEALTH_BADGE[kind][0], HEALTH_BADGE[kind][1], { dot: kind !== 'disabled' })),
-    h('td', null, h('div', { class: 'strong' }, d.name), h('div', { class: 'muted small' }, d.model ?? '未知型号', d.adapterMaturity === 'experimental' ? ' · 实验性适配器' : '')),
+    h('td', null, h('div', { class: 'strong' }, d.name, d.unsaved ? [' ', badge('未保存', 'warn', { title: UNSAVED_TITLE })] : null), h('div', { class: 'muted small' }, d.model ?? '未知型号', d.adapterMaturity === 'experimental' ? ' · 实验性适配器' : '')),
     h('td', { class: 'mono' }, d.url.replace(/^https?:\/\//, '')),
     h('td', { class: 'num' }, `${d.portsUp}/${d.portCount ?? '?'}`),
     h('td', { class: 'num' }, h('span', { class: 'dir rx' }, '↓ '), rate(d.rxKbps), h('br'), h('span', { class: 'dir tx' }, '↑ '), rate(d.txKbps)),

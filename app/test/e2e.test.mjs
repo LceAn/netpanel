@@ -184,6 +184,34 @@ test('写操作: 校验不通过的请求到不了交换机; 合法的写操作�
   assert.equal((await call('GET', `/api/devices/${deviceId}/pages?keys=loop`)).json.loop.enabled, false);
 });
 
+test('未保存的修改: 改过之后设备描述里带着提醒, 保存之后清掉; 也能手动清掉', async () => {
+  const device = async () => (await call('GET', `/api/devices/${deviceId}`)).json;
+  assert.equal((await device()).needsSave, true);
+  assert.equal((await device()).unsaved.ops.length, 1, '上一个测试里改了环回保护, 还没保存');
+  assert.equal((await device()).unsaved.ops[0].op, 'loop.set');
+  assert.equal((await call('GET', '/api/dashboard')).json.devices[0].unsaved.ops[0].op, 'loop.set', '总览里也带着');
+
+  // 查询类的操作不算修改
+  const search = await call('POST', `/api/devices/${deviceId}/mac-search`, { body: { mac: '00:11:22:33:44:55', vid: '' } });
+  assert.equal(search.json.tip, '未找到MAC地址');
+  assert.equal((await device()).unsaved.ops.length, 1);
+
+  // 保存配置
+  const saved = await call('POST', `/api/devices/${deviceId}/op`, { body: { op: 'config.save', params: {} } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.tip, 'Operation successful.');
+  assert.equal(mock.writes.at(-1).submit, 'form');
+  assert.equal((await device()).unsaved, null, '保存之后清掉');
+
+  // 在原厂页面上保存过的情况: 用户自己清掉提醒
+  await call('POST', `/api/devices/${deviceId}/op`, { body: { op: 'loop.set', params: { enabled: true } } });
+  assert.equal((await device()).unsaved.ops[0].op, 'loop.set');
+  const dismissed = await call('POST', `/api/devices/${deviceId}/unsaved/dismiss`, { body: {} });
+  assert.equal(dismissed.status, 200);
+  assert.equal(dismissed.json.device.unsaved, null);
+  assert.equal((await device()).unsaved, null);
+});
+
 test('指标接口: 需要 Bearer 令牌; 令牌不随设置下发; 输出 Prometheus 文本格式', async () => {
   const none = await metrics();
   assert.equal(none.status, 401);

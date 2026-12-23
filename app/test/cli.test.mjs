@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { APP_ROOT } from '../src/core/config.mjs';
-import { coerceArrays, parseArgs, parsePorts, parseValue, runCli, table } from '../src/cli/index.mjs';
+import { ago, coerceArrays, parseArgs, parsePorts, parseValue, runCli, table, uptimeText } from '../src/cli/index.mjs';
 import { validateOp } from '../src/core/ops.mjs';
 import { createMockSwitch } from '../scripts/mock-switch.mjs';
 
@@ -125,6 +125,8 @@ test('--url: 读状态 (文本 / JSON)', async () => {
   assert.match(text.out, /TL-SG2008D/);
   assert.match(text.out, /02:00:5E:01:02:03/); // 合成夹具里的虚构地址
   assert.match(text.out, /1000M 全双工/);
+  assert.match(text.out, /运行时间\s+\d+ 天 \d+ 小时 \d+ 分 \d+ 秒/m); // 不照搬设备给的英文 "11 day - 4 hour - …"
+  assert.doesNotMatch(text.out, / day - /);
 
   const r = await json([...URL(), 'status']);
   assert.equal(r.code, 0);
@@ -324,4 +326,75 @@ test('密码也可以从标准输入读 (非交互)', async () => {
   assert.equal(r.code, 0);
   const missing = await cli(['--url', mock.url, ...USER, 'status'], { stdinText: '' });
   assert.equal(missing.code, 1);
+});
+
+// ── 未保存的修改 ──────────────────────────────────────────────────────
+
+test('未保存的修改: 改过之后 status / devices list / unsaved 都看得到, save 之后清掉, unsaved dismiss 可以手动清掉', async () => {
+  const device = ['--data-dir', dir, '--device', '客厅'];
+  const saved = await PANEL('save'); // 前面的测试改过这台设备: 先保存, 从干净的状态开始
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal((await json([...device, 'status'])).json.unsaved, null);
+  assert.match((await PANEL(...device, 'status')).out, /未保存的修改\s+无$/m);
+  assert.match((await PANEL(...device, 'unsaved')).out, /没有改过但还没保存的修改/);
+
+  const changed = await PANEL(...device, 'port', 'disable', '--ports', '8', '--yes'); // 禁用端口是危险操作: 无人值守时要带 --yes
+  assert.equal(changed.code, 0, changed.err);
+  assert.match(changed.err, /还没保存到 FLASH, 重启或断电后会丢失/);
+  assert.deepEqual((await json([...device, 'status'])).json.unsaved.ops.map((o) => o.op), ['port.settings']);
+  assert.match((await PANEL(...device, 'status')).out, /未保存的修改\s+有 \(1 处, 最近 \d+ 秒前: 批量配置端口\)/m);
+  assert.match((await PANEL('devices', 'list')).out, /有未保存的修改/);
+  const list = await PANEL(...device, 'unsaved');
+  assert.equal(list.code, 0, list.err);
+  assert.match(list.out, /客厅\s+1 处, 最早 \d+ 秒前, 最近 \d+ 秒前/);
+  assert.match(list.out, /批量配置端口\s+\d+ 秒前/);
+  assert.deepEqual((await json(['--data-dir', dir, 'unsaved'])).json.devices.map((d) => [d.name, d.unsaved.ops.length]), [['客厅', 1]]);
+  // 设备名也可以直接跟在命令后面 (不用 --device)
+  assert.deepEqual((await json(['--data-dir', dir, 'unsaved', '客厅'])).json.devices.map((d) => d.name), ['客厅']);
+  const one = await PANEL('unsaved', '客厅');
+  assert.equal(one.code, 0, one.err);
+  assert.match(one.out, /客厅\s+1 处, 最早 \d+ 秒前, 最近 \d+ 秒前/);
+
+  const dismissed = await PANEL('unsaved', 'dismiss', '客厅');
+  assert.equal(dismissed.code, 0, dismissed.err);
+  assert.equal((await json([...device, 'status'])).json.unsaved, null, '在原厂页面上保存过了: 清掉提醒');
+  const dismissedFlag = await PANEL('--data-dir', dir, '--device', '客厅', 'unsaved', 'dismiss'); // --device 的写法也行
+  assert.equal(dismissedFlag.code, 0, dismissedFlag.err);
+
+  await PANEL(...device, 'port', 'enable', '--ports', '8');
+  assert.ok((await json([...device, 'status'])).json.unsaved);
+  await PANEL(...device, 'save');
+  assert.equal((await json([...device, 'status'])).json.unsaved, null, '保存到 FLASH 之后清掉');
+
+  // 查询类的操作不算修改
+  const search = await PANEL(...device, 'mac', 'aa:bb:cc:dd:ee:ff');
+  assert.equal(search.code, 0);
+  assert.doesNotMatch(search.err, /还没保存/);
+  assert.equal((await json([...device, 'status'])).json.unsaved, null);
+});
+
+test('--url 模式: 不经过面板, status 里没有"未保存的修改"这一行, 但改完配置同样提醒保存', async () => {
+  const changed = await cli([...URL(), 'op', 'loop.set', 'enabled=true']);
+  assert.equal(changed.code, 0);
+  assert.match(changed.err, /还没保存到 FLASH/);
+  const status = await json([...URL(), 'status']);
+  assert.equal(status.code, 0);
+  assert.equal(status.json.unsaved, undefined);
+  assert.doesNotMatch((await cli([...URL(), 'status'])).out, /未保存的修改/);
+  const saved = await cli([...URL(), 'save']);
+  assert.equal(saved.code, 0);
+  assert.doesNotMatch(saved.err, /还没保存/, '保存配置本身不用再提醒保存');
+});
+
+test('ago / uptimeText: 相对时间与运行时间', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(ago(now, now), '0 秒前');
+  assert.equal(ago(now - 59_000, now), '59 秒前');
+  assert.equal(ago(now - 120_000, now), '2 分钟前');
+  assert.equal(ago(now - 3 * 3600_000, now), '3 小时前');
+  assert.equal(ago(now - 72 * 3600_000, now), '3 天前');
+  assert.equal(uptimeText(11 * 86400 + 4 * 3600 + 34 * 60 + 13), '11 天 4 小时 34 分 13 秒');
+  assert.equal(uptimeText(0), '0 天 0 小时 0 分 0 秒');
+  assert.equal(uptimeText(null), null);
+  assert.equal(uptimeText(undefined), null);
 });

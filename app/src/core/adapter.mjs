@@ -9,6 +9,7 @@
 //   reads      能产出哪些规范模型 (core/models.mjs 的键)
 //   writes     能执行哪些规范操作 (core/ops.mjs 的键)
 //   features   额外能力: 'statsDetail' | 'backup' | 'restore' | 'firmwareLocal' | 'firmwareOnline' | 'reboot' | 'reset'
+//              'needsSave' 改完配置要另外保存 (config.save) 才能在重启后保留 —— 面板会提醒"有未保存的修改"
 //   probe({ url })                      → Promise<boolean>   不带凭据, 只看地址上是不是这类设备
 //   create({ url, credentials, options }) → Promise<connection>
 //
@@ -26,7 +27,7 @@
 import { MODEL_KEYS } from './models.mjs';
 import { AppError } from './errors.mjs';
 
-export const FEATURES = ['statsDetail', 'backup', 'restore', 'firmwareLocal', 'firmwareOnline', 'firmwareCheck', 'reboot', 'reset'];
+export const FEATURES = ['statsDetail', 'backup', 'restore', 'firmwareLocal', 'firmwareOnline', 'firmwareCheck', 'reboot', 'reset', 'needsSave'];
 const MATURITY = ['verified', 'experimental'];
 
 /** 校验适配器声明的结构, 并冻结, 防止运行期被改动。 */

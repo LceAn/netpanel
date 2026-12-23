@@ -61,6 +61,10 @@ export function renderMetrics(devices, { now = Date.now(), version = 'unknown' }
   group('gauge', 'switch_tx_rate_bytes', '全部端口发送速率合计, 字节 / 秒。', live.map((d) => [id(d), d.device.txKbps * BYTES]));
   group('gauge', 'switch_cloud_enabled', '是否启用了云管理 (TP-LINK 商用网络云平台 / NMS)。', live.map((d) => [id(d), d.device.cloud?.enabled ? 1 : 0]));
   group('gauge', 'switch_cloud_connected', '云管理是否已连接。', live.map((d) => [id(d), d.device.cloud?.connected ? 1 : 0]));
+  group('gauge', 'switch_config_unsaved', '是否有改过但还没保存到设备的配置 (重启后会丢失)。只对"改完要另外保存"的设备输出; 在面板之外做的修改面板不知道。',
+    devices.filter((d) => d.device.needsSave).map((d) => [id(d), d.device.unsaved ? 1 : 0]));
+  group('gauge', 'switch_config_unsaved_age_seconds', '最早一处未保存的修改距今多少秒; 没有未保存的修改的设备不输出。',
+    devices.filter((d) => d.device.unsaved).map((d) => [id(d), (now - d.device.unsaved.since) / 1000]));
 
   const allPorts = live.flatMap((d) => d.ports.map((p) => [d, p]));
   const gauge = (name, help, value) => group('gauge', name, help, allPorts.map(([d, p]) => [port(d, p), value(p)]));

@@ -9,6 +9,7 @@ import { openVault } from '../src/core/store/vault.mjs';
 import { normalizeUrl, openDeviceStore } from '../src/core/store/devices.mjs';
 import { openUserStore, assertPasswordPolicy } from '../src/core/store/users.mjs';
 import { openSettings, DEFAULT_SETTINGS } from '../src/core/store/settings.mjs';
+import { openUnsaved } from '../src/core/store/unsaved.mjs';
 import { readJson, writeJson } from '../src/core/store/json-file.mjs';
 import { AppError } from '../src/core/errors.mjs';
 
@@ -275,6 +276,74 @@ test('JSON 文件: 写入耗时在毫秒级 (不依赖重命名)', () => {
     const perWrite = Number(process.hrtime.bigint() - started) / 1e6 / 20;
     assert.ok(perWrite < 200, `每次写入平均 ${perWrite.toFixed(0)}ms, 太慢了`);
     assert.deepEqual(readJson(file), { n: 20 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 未保存的修改 ──────────────────────────────────────────────────────
+
+test('未保存的修改: 记录和清掉; 面板与命令行两个进程共用同一个文件; 最多记最近 20 次', () => {
+  const dir = tmp();
+  try {
+    const file = join(dir, 'unsaved.json');
+    assert.equal(existsSync(file), false);
+    const panel = openUnsaved(file);
+    assert.equal(existsSync(file), false, '打开时不创建文件, 有记录了才写');
+    const cli = openUnsaved(file); // 另一个进程 (命令行): 在面板写入之前就打开了
+    assert.equal(panel.get('d_1'), null);
+
+    cli.add('d_1', 'loop.set', '设置环回保护', 1000);
+    cli.add('d_1', 'vlan.q.set', '添加/编辑 802.1Q VLAN', 2000);
+    cli.add('d_2', 'lag.set', '配置链路聚合', 1500);
+    assert.deepEqual(panel.get('d_1'), {
+      since: 1000, last: 2000,
+      ops: [{ at: 1000, op: 'loop.set', title: '设置环回保护' }, { at: 2000, op: 'vlan.q.set', title: '添加/编辑 802.1Q VLAN' }],
+    }, '面板马上看到命令行做的修改');
+    panel.clear('d_1'); // 面板这边保存了配置
+    assert.equal(cli.get('d_1'), null, '命令行也马上看到');
+    assert.equal(cli.get('d_2').ops.length, 1, '别的设备不受影响');
+    panel.clear('d_nope'); // 本来就没有: 不报错
+
+    for (let i = 0; i < 30; i++) cli.add('d_2', 'lag.set', '配置链路聚合', i);
+    const kept = panel.get('d_2');
+    assert.equal(kept.ops.length, 20, '每台设备最多记最近 20 次');
+    assert.equal(kept.ops[0].at, 10);
+    assert.equal(kept.since, 1500, 'since 是最早那处修改的时间, 不因为它的记录被挤掉而变');
+    assert.equal(kept.last, 29);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('未保存的修改: 文件坏了不影响面板 (按空的重来); 个别记录格式不对只丢掉那几条', () => {
+  const dir = tmp();
+  try {
+    const file = join(dir, 'unsaved.json');
+    const logs = [];
+    const store = openUnsaved(file, { log: (m) => logs.push(m) });
+    store.add('d_1', 'loop.set', '设置环回保护', 1000);
+
+    // 正式文件和临时文件都坏了: 别的存储会明确报错, 这份记录只是提醒 —— 当作没有, 之后照常写入
+    writeFileSync(file, 'nope');
+    writeFileSync(`${file}.tmp`, 'nope');
+    assert.equal(store.get('d_1'), null);
+    assert.ok(logs.some((m) => /已重置/.test(m)), `应记一条日志: ${logs}`);
+    store.add('d_1', 'loop.set', '设置环回保护', 5000);
+    assert.deepEqual(openUnsaved(file).get('d_1'), { since: 5000, last: 5000, ops: [{ at: 5000, op: 'loop.set', title: '设置环回保护' }] });
+
+    // 打开的时候文件就是坏的: 也按空的处理, 不抛错
+    writeFileSync(file, 'nope');
+    writeFileSync(`${file}.tmp`, 'nope');
+    assert.equal(openUnsaved(file, { log: (m) => logs.push(m) }).get('d_1'), null);
+
+    // 内容合法、但个别设备的记录格式不对: 只丢掉那几条
+    writeJson(file, { d_1: { since: 1, last: 2, ops: [] }, d_3: { bogus: true }, d_4: 'x', d_5: { since: 1, last: 2, ops: 'nope' } });
+    const picked = openUnsaved(file);
+    assert.deepEqual(picked.get('d_1'), { since: 1, last: 2, ops: [] });
+    assert.equal(picked.get('d_3'), null);
+    assert.equal(picked.get('d_4'), null);
+    assert.equal(picked.get('d_5'), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

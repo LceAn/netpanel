@@ -2,6 +2,7 @@
 
 import { h, kids, toast, toastError } from '../dom.js';
 import { card, badge, button, banner, notes, kv, actions, pageHead } from '../ui.js';
+import { ago } from '../labels.js';
 import { dataPage, waitReboot } from './shared.js';
 
 export const tools = {
@@ -9,6 +10,23 @@ export const tools = {
   render: (ctx) => {
     let saveOnReboot = true;
     const restoreInput = h('input', { type: 'file', accept: '.cfg', hidden: true });
+
+    // 未保存的修改: 这类交换机改完配置只改了运行配置, 要"保存配置"才会写进 FLASH。
+    // 打开页面时按最新的设备描述画一次; 之后设备描述变了 (改了配置、保存了) 由外壳通知过来。
+    const saveStatus = h('div');
+    const rebootHint = h('div');
+    const paintUnsaved = (dev) => {
+      const u = dev?.unsaved;
+      saveStatus.replaceChildren(...kids([
+        u
+          ? banner('warn', `${u.ops.length} 处修改还没保存（最早 ${ago(u.since)}，最近 ${ago(u.last)}：${u.ops.at(-1).title}）。重启或断电之后这些修改会丢失。`)
+          : h('p', { class: 'muted' }, '目前没有未保存的修改。'),
+      ]));
+      rebootHint.textContent = u && !saveOnReboot ? '没有勾选「重启前保存配置」：重启之后这些未保存的修改会丢失。' : '';
+      rebootHint.className = u && !saveOnReboot ? 'banner warn' : '';
+    };
+    ctx.onDeviceChange?.(paintUnsaved);
+    paintUnsaved(ctx.latest?.() ?? ctx.device);
 
     restoreInput.addEventListener('change', async () => {
       const file = restoreInput.files?.[0];
@@ -22,8 +40,9 @@ export const tools = {
       if (!ok) return;
       try {
         const res = await ctx.api.upload(ctx.api.restoreUrl, file);
+        // 设备回了话而不是断开连接也算还原成功 (文件有问题时后端会报错, 走不到这里)
         if (res.disconnected) await waitReboot(ctx, { title: '配置已还原，交换机重启中', hint: '' }); // 还原完成后交换机自己重启了: 等它回来
-        else toast(res.tip || '配置已还原', 'ok', 6000);
+        else toast('配置已还原', 'ok', 6000);
         ctx.reload();
       } catch (err) {
         toastError(err);
@@ -35,7 +54,8 @@ export const tools = {
       card({
         title: '保存配置', icon: 'save',
         body: h('div', { class: 'stack' },
-          h('p', { class: 'muted' }, '把当前运行配置写入 FLASH，重启后仍然生效。修改了端口、VLAN、QoS 等配置后记得保存。'),
+          h('p', { class: 'muted' }, '交换机上做的修改先只改运行配置，要把运行配置写入 FLASH 才能在重启后保留。修改了端口、VLAN、QoS 等配置后记得保存。'),
+          saveStatus,
           actions(button('保存到 FLASH', { variant: 'primary', icon: 'save', onClick: () => ctx.apply('config.save', {}, { success: '配置已保存到 FLASH' }) }))),
       }),
       card({
@@ -49,8 +69,9 @@ export const tools = {
         title: '重启', icon: 'power',
         body: h('div', { class: 'stack' },
           h('label', { class: 'toggle' },
-            h('input', { type: 'checkbox', checked: true, onchange: (e) => (saveOnReboot = e.target.checked) }),
+            h('input', { type: 'checkbox', checked: true, onchange: (e) => { saveOnReboot = e.target.checked; paintUnsaved(ctx.latest?.() ?? ctx.device); } }),
             h('span', { class: 'track', 'aria-hidden': 'true' }), h('span', { class: 'toggle-text' }, '重启前保存配置')),
+          rebootHint,
           actions(button('重启交换机', {
             icon: 'power',
             onClick: async () => {

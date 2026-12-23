@@ -29,7 +29,7 @@ export const myAdapter = defineAdapter({
   maturity: 'verified',         // 'verified' | 'experimental'
   reads: ['overview', 'ports'], // 能产出哪些规范模型 (core/models.mjs 的键)
   writes: ['port.settings'],    // 能执行哪些规范操作 (core/ops.mjs 的键)
-  features: ['reboot'],         // 额外能力: statsDetail backup restore firmwareLocal firmwareOnline firmwareCheck reboot reset
+  features: ['reboot'],         // 额外能力: statsDetail backup restore firmwareLocal firmwareOnline firmwareCheck reboot reset needsSave
 
   /** 不带凭据, 只看地址上是不是这类设备。连不上、认不出一律返回 false, 不要抛错。 */
   async probe({ url }) { … },
@@ -61,9 +61,15 @@ export const myAdapter = defineAdapter({
 
 - `identify()` 必须真的确认这是一台受支持的设备，并读出型号和固件版本。只看登录页像是不够的——同厂商的路由器、AP 的登录页可能一模一样。
 - `submit()` 收到的 `params` 已经通过规范操作表的校验；适配器只负责换算成设备的编码。
+- 设备应答了、但在响应里明确表示没有接受这次操作时，`submit()` 抛 `code: 'REJECTED'`（说明里带上设备的原话）。不要把设备的失败提示当成成功返回：面板会据此提示用户，也不会把它记成"未保存的修改"。
+- 判断成败只能看设备的提示文字，而文字和固件的界面语言有关。`tplink-rpm` 目前只在中文界面的固件上实测过（成功提示是「操作成功」）；如果遇到「交换机没有接受这次操作：…」而后半句其实是成功的意思，请提 Issue 告诉我们设备说的是什么。
 - 连接上的请求要串行化（嵌入式设备的 Web 服务一次只经得起一个请求）。
-- 设备凭据错误要抛 `code: 'BAD_CREDENTIALS'`，连不上抛 `'OFFLINE'`，超时抛 `'TIMEOUT'`，设备返回看不懂的内容抛 `'BAD_RESPONSE'`，写了但不知道结果抛 `'UNCERTAIN'`（见 `core/errors.mjs`）。设备管理器据此判断健康状态。
+- 设备凭据错误要抛 `code: 'BAD_CREDENTIALS'`，连不上抛 `'OFFLINE'`，超时抛 `'TIMEOUT'`，设备返回看不懂的内容抛 `'BAD_RESPONSE'`，写了但不知道结果抛 `'UNCERTAIN'`（见 `core/errors.mjs`）。设备管理器据此判断健康状态；`REJECTED` 和参数不合法一样不算设备出问题。
 - `read()` / `submit()` 等方法里不要把密码写进日志或错误信息。
+
+### 改完要另外保存的设备
+
+有些设备的配置分"运行配置"和"启动配置"：改完只生效在运行配置上，要另外保存（规范操作 `config.save`）才会写进 FLASH，否则重启或断电后就丢了。这类设备的适配器在 `features` 里声明 `needsSave`，并且必须实现 `config.save`。声明之后面板会替用户记着账：每做成一个改动配置的操作就记一笔，在设备页顶部、侧边栏、总览卡片、命令行和 Prometheus 指标里提醒"有修改还没保存"。不需要另外保存的设备不要声明它。
 
 ### 能力与界面的关系
 

@@ -2,7 +2,7 @@
 
 /**
  * @typedef {'OFFLINE'|'TIMEOUT'|'BAD_CREDENTIALS'|'LOGIN_FAILED'|'SESSION'|'BAD_PARAM'|'BAD_RESPONSE'
- *          |'UNCERTAIN'|'BUSY'|'NOT_FOUND'|'CONFLICT'|'UNSUPPORTED'} Code
+ *          |'REJECTED'|'UNCERTAIN'|'BUSY'|'NOT_FOUND'|'CONFLICT'|'UNSUPPORTED'} Code
  */
 
 /** 各错误码默认对应的 HTTP 状态码。 */
@@ -14,6 +14,7 @@ const STATUS = {
   OFFLINE: 502,
   TIMEOUT: 504,
   LOGIN_FAILED: 503,
+  REJECTED: 502, // 设备在响应里明确说了"没接受"
   UNCERTAIN: 502,
   BUSY: 409,
   CONFLICT: 409,

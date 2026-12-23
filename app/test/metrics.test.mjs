@@ -121,6 +121,15 @@ test('在线设备: 设备级与端口级指标的数值和换算 (Kbps → 字�
   assert.equal(aged.get('switch_port_stats_age_seconds').samples[0].value, '12.500');
 });
 
+test('未保存的修改: 只对"改完要另外保存"的设备输出; 没有未保存的修改时为 0, 且不输出时长', () => {
+  const pending = device({ needsSave: true, unsaved: { since: NOW.now - 3600_000, last: NOW.now, ops: [] } });
+  const clean = device({ id: 'd_0000000002', name: '书房', needsSave: true, unsaved: null });
+  const alwaysSaved = device({ id: 'd_0000000003', name: 'JetStream', adapter: 'tplink-json' });
+  const families = parse(renderMetrics([snap(pending, PORTS, STATS), snap(clean), snap(alwaysSaved)], NOW));
+  assert.deepEqual(families.get('switch_config_unsaved').samples.map((s) => [s.labels.name, s.value]), [['客厅', '1'], ['书房', '0']]);
+  assert.deepEqual(families.get('switch_config_unsaved_age_seconds').samples.map((s) => [s.labels.name, s.value]), [['客厅', '3600']]);
+});
+
 test('linkMbps: 实际链路代码 → Mbps', () => {
   assert.equal(linkMbps(6), 1000);
   assert.equal(linkMbps(5), 100);

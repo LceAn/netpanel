@@ -37,6 +37,7 @@ curl -s -b jar.txt http://127.0.0.1:8208/api/dashboard
 | 409 | `BUSY` | 设备正忙（例如已有升级任务在进行） |
 | 429 | `RATE_LIMITED` | 登录尝试过于频繁（每个来源地址每分钟 10 次） |
 | 502 | `OFFLINE` `TIMEOUT` `BAD_RESPONSE` `UNCERTAIN` | 设备连不上、超时、返回了看不懂的内容、写操作结果未知。**设备凭据错误也是 502**（`BAD_CREDENTIALS`）——401 只保留给"面板登录态失效"，免得把人踢出面板 |
+| 502 | `REJECTED` | 设备应答了，但明确表示没有接受这次操作（`error` 里是设备的原话）。这次操作没有生效，设备的健康状态不变 |
 | 503 | `LOGIN_FAILED` | 设备拒绝登录（不是密码错误） |
 
 **大小限制。** JSON 请求体最大 64 KB；上传（配置还原、固件）最大 32 MB。
@@ -77,6 +78,11 @@ curl -s -b jar.txt http://127.0.0.1:8208/api/dashboard
   "model": "…", "firmware": "…", "mac": "…",  // 设备当前报告的值; 连不上时退回 identified 里的
   "portCount": 8, "portsUp": 8, "rxKbps": 2030, "txKbps": 4220, "uptime": 965852,
   "cloud": { "enabled": true, "connected": true },
+  "needsSave": true,               // 这类设备改完配置要另外"保存配置"才会写进 FLASH (适配器能力)
+  "unsaved": {                     // 通过面板做过、还没保存的修改; 没有时为 null
+    "since": 1795662000000, "last": 1795662121504,
+    "ops": [{ "at": 1795662121504, "op": "port.settings", "title": "批量配置端口" }]   // 最多记最近 20 处
+  },
   "portStates": [{ "id": 1, "enabled": true, "speedAct": 6 }],
   "capabilities": { "reads": ["…"], "writes": ["…"], "features": ["…"] },
   "createdAt": "…", "updatedAt": "…"
@@ -96,6 +102,7 @@ curl -s -b jar.txt http://127.0.0.1:8208/api/dashboard
 | `POST /api/devices/:id/test` | 用已保存的账号密码重新识别（也可以在请求体里给新的 `url` / `username` / `password` / `adapter` 来试，不影响已保存的记录） |
 | `POST /api/devices/:id/refresh` | 立即轮询一次 → Device |
 | `GET /api/devices/:id/history` | `{ history: [{ t, rx, tx, up }] }`（最多 240 个点） |
+| `POST /api/devices/:id/unsaved/dismiss` | 已经在别处（例如原厂页面）保存过了：清掉这台设备"未保存的修改"的提醒 → `{ ok, device }`。详见[未保存的修改](#未保存的修改) |
 
 ## 访问设备
 
@@ -139,6 +146,18 @@ curl -s -b jar.txt -H 'X-Requested-With: netpanel' -H 'Content-Type: application
 
 设备随后会离线一到几分钟。用它是否恢复应答来判断重启完成（`GET …/ping`）。
 
+`{ ok: true }` 表示设备接受了这次操作（或者没有说别的）。设备在响应里明确表示没接受时，接口返回 `502 REJECTED`，不会走到这里。
+
+### 未保存的修改
+
+有些交换机（TL-SG2008D 这一代）改完配置只改了**运行配置**，要另外"保存配置"（`config.save`）才会写进 FLASH；在那之前重启或断电，修改就丢了。这类设备的适配器声明 `needsSave` 能力，Device 里的 `needsSave` 为 `true`，面板替它记着账：
+
+- **记什么**：每一个既不属查询 / 检测、也不是"做完就不存在未保存配置"的写操作——界面上做的和命令行做的都记在同一份 `unsaved.json` 里。每台设备保留最近 20 处，`since` 是最早那处的时间。提交的值和设备上现有的值一样时设备照样回答"操作成功"，面板分辨不出来，所以也算一处。
+- **什么时候清掉**：`config.save` 成功；`system.reboot`、`system.reset`、配置还原之后；面板发现设备重启过（运行时间变短，或设备的开机时刻晚于最早那处修改）；设备被解除绑定。
+- **面板不知道的**：在面板之外做的修改（原厂页面、商云 APP）不会记进来；在原厂页面上保存过了，要自己调一次 `unsaved/dismiss`（界面上是提醒条里的「我已在别处保存」）把提醒清掉。
+
+所以 `switch_config_unsaved` 为 0 只说明"通过面板做的修改都保存了"，不是"设备上一定没有未保存的配置"。
+
 ## Prometheus 指标
 
 `GET /metrics`，Prometheus 文本格式（`text/plain; version=0.0.4`）。**需要 Bearer 令牌**（设置页 → 指标接口 → 显示，或 `switchctl token`），没有令牌返回 `401`：
@@ -173,6 +192,8 @@ scrape_configs:
 | `switch_ports_up{device,name}` | gauge | 有链路的端口数 |
 | `switch_rx_rate_bytes` / `switch_tx_rate_bytes{device,name}` | gauge | 全部端口的接收 / 发送速率合计，字节 / 秒 |
 | `switch_cloud_enabled` / `switch_cloud_connected{device,name}` | gauge | 云管理是否开启 / 已连接 |
+| `switch_config_unsaved{device,name}` | gauge | 有没有改过但还没保存到设备的配置（重启后会丢失）。只对 `needsSave` 的设备输出，只统计通过面板做的修改 |
+| `switch_config_unsaved_age_seconds{device,name}` | gauge | 最早一处未保存的修改距今多少秒。没有未保存的修改的设备不输出 |
 | `switch_port_enabled` / `switch_port_up{device,name,port}` | gauge | 端口是否启用 / 是否有链路 |
 | `switch_port_speed_bytes{device,name,port}` | gauge | 端口链路速率，字节 / 秒（没有链路为 0） |
 | `switch_port_lag{device,name,port}` | gauge | 端口所在的汇聚组编号（0 = 不在汇聚组） |
@@ -194,4 +215,6 @@ switch_port_up{name="客厅交换机", port="1"}
 rate(switch_port_rx_errors_total[5m]) > 0
 # 30 分钟内掉过线的设备
 min_over_time(switch_up[30m]) == 0
+# 有修改超过 1 小时还没保存到 FLASH 的设备
+switch_config_unsaved_age_seconds > 3600
 ```

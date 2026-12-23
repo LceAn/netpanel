@@ -13,6 +13,7 @@ import { DeviceManager } from '../core/manager.mjs';
 import { renderMetrics } from '../core/metrics.mjs';
 import { openDeviceStore } from '../core/store/devices.mjs';
 import { openSettings } from '../core/store/settings.mjs';
+import { openUnsaved } from '../core/store/unsaved.mjs';
 import { openUserStore } from '../core/store/users.mjs';
 import { openVault } from '../core/store/vault.mjs';
 import { registerAdapters } from '../adapters/index.mjs';
@@ -38,7 +39,8 @@ export function openPanel({ appRoot, env = process.env, log = () => {} } = {}) {
   const adapters = new AdapterRegistry();
   registerAdapters(adapters);
   const store = openDeviceStore(join(config.dataDir, 'devices.json'), vault, { adapterExists: (id) => adapters.has(id) });
-  const manager = new DeviceManager({ store, adapters, settings, log });
+  const unsaved = openUnsaved(join(config.dataDir, 'unsaved.json'), { log });
+  const manager = new DeviceManager({ store, adapters, settings, unsaved, log });
   const firmware = new FirmwareManager();
   manager.on('removed', (id) => firmware.forget(id));
   const auth = new PanelAuth({ users: openUserStore(join(config.dataDir, 'auth.json')) });
@@ -48,6 +50,7 @@ export function openPanel({ appRoot, env = process.env, log = () => {} } = {}) {
     settings,
     adapters,
     store,
+    unsaved,
     manager,
     firmware,
     auth,

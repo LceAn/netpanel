@@ -3,6 +3,7 @@
 import { h, icon, kids, toast, toastError, confirmDialog } from './dom.js';
 import { api } from './api.js';
 import { button, emptyState, errorState, field, input, loading } from './ui.js';
+import { ago } from './labels.js';
 import { GLOBAL_VIEWS, VIEWS, hashOf, navFor, pageAvailable, parseHash, renderView } from './views.js';
 import { applyOp, waitReboot } from './views/shared.js';
 
@@ -13,13 +14,14 @@ const DEVICE_POLL_MS = 5000;
 
 const state = { status: null, user: null, devices: [], device: null, page: null, pageParams: {} };
 let seq = 0; // 每次切页面 +1; 旧页面迟到的异步结果据此丢弃
-let current = { controller: null };
+let current = { controller: null, listeners: new Set() }; // listeners: 当前页面登记的"设备描述变了"回调
 let deviceTimer = null;
 const shell = {}; // 外壳里需要随时更新的节点
 const closeNav = () => app.querySelector('.app')?.classList.remove('nav-open');
 
 const healthKind = (d) => (d.enabled === false ? 'disabled' : d.health || 'unknown');
 const hostOf = (url) => String(url ?? '').replace(/^https?:\/\//, '');
+const UNSAVED_TITLE = '有修改还没保存到交换机, 重启或断电后会丢失';
 
 // ── 主题 ─────────────────────────────────────────────────────────────
 
@@ -66,7 +68,9 @@ function setOverview(data) {
 function paintDevices() {
   if (!shell.devList) return;
   const items = state.devices.map((d) => h('a', { href: `#/d/${d.id}/overview`, class: `dev-item is-${healthKind(d)}${state.device?.id === d.id ? ' active' : ''}`, onclick: closeNav },
-    h('i', { class: 'dot' }), h('span', { class: 'dev-name' }, d.name), h('span', { class: 'dev-model' }, d.model ?? hostOf(d.url))));
+    h('i', { class: 'dot' }),
+    h('span', { class: 'dev-name' }, d.name, d.unsaved ? [' ', h('span', { class: 'dev-flag', title: UNSAVED_TITLE }, '未保存')] : null),
+    h('span', { class: 'dev-model' }, d.model ?? hostOf(d.url))));
   shell.devList.replaceChildren(...(items.length ? items : [h('div', { class: 'dev-empty' }, '还没有绑定设备。', h('a', { href: '#/devices/new' }, '添加一台'))]));
   shell.devCount.textContent = state.devices.length ? String(state.devices.length) : '';
 }
@@ -91,7 +95,9 @@ function paintFootDevice() {
 }
 
 function buildShell() {
-  const view = h('main', { class: 'main', id: 'view' }, loading(6));
+  // 设备页顶部的提醒条单独放一个容器: 切页面时它留在原位, 设备描述变了只重画它自己
+  shell.banners = h('div', { class: 'stack' });
+  const view = h('main', { class: 'main', id: 'view' }, shell.banners, loading(6));
   Object.assign(shell, { devList: h('div', { class: 'dev-list' }), deviceNav: h('div', { class: 'device-nav' }), devCount: h('span', { class: 'nav-count' }), footDevice: h('div') });
   shell.title = h('span', { class: 'topbar-title' });
   shell.switcher = h('select', { class: 'select switcher', 'aria-label': '切换设备', onchange: (e) => (location.hash = hashOf(state.page ?? 'overview', e.target.value, state.pageParams)) });
@@ -136,6 +142,15 @@ function refreshDeviceList() {
   return api.devices.list()
     .then((devices) => {
       state.devices = devices;
+      // 正在看某台设备的页面: 顺带更新它的描述 (未保存的修改、健康状态), 顶部的提醒条和登记了回调的页面据此更新
+      if (state.device) {
+        const latest = devices.find((d) => d.id === state.device.id);
+        if (latest) {
+          state.device = latest;
+          paintDeviceBanners();
+          for (const fn of current.listeners) fn(latest);
+        }
+      }
       paintDevices();
       paintSwitcher();
     })
@@ -215,11 +230,19 @@ function makeCtx(controller, device = null) {
   if (!device) return base;
 
   const capabilities = device.capabilities ?? {};
+  const listeners = current.listeners; // 当前页面的"设备描述变了"回调
   const ctx = {
     ...base,
     device,
     api: api.device(device.id),
     switchUrl: device.url,
+    /** 这台设备最新的描述。ctx.device 是页面打开时的那一份; 改过配置之后"未保存的修改"会变, 要看最新的用这个。 */
+    latest: () => (state.device?.id === device.id ? state.device : device),
+    /** 登记一个回调: 这台设备的描述变了 (改了配置、健康状态变了) 时调用, 参数是最新的描述。页面切走后自动取消。 */
+    onDeviceChange: (fn) => {
+      listeners.add(fn);
+      controller.signal.addEventListener('abort', () => listeners.delete(fn), { once: true });
+    },
     /** 这台设备的适配器能不能做某件事。页面据此决定显示哪些控件 (而不是等提交后才报错)。 */
     can: (op) => (capabilities.writes ?? []).includes(op),
     has: (feature) => (capabilities.features ?? []).includes(feature),
@@ -240,7 +263,7 @@ function makeCtx(controller, device = null) {
 async function route() {
   const target = parseHash(location.hash);
   current.controller?.abort();
-  current = { controller: new AbortController() };
+  current = { controller: new AbortController(), listeners: new Set() };
   const mine = ++seq;
   closeNav();
   const view = document.getElementById('view');
@@ -263,7 +286,8 @@ async function route() {
       else if (!pageAvailable(target.page, state.device.capabilities)) node = emptyState(`这台设备不支持「${target.title}」。`);
       else node = await renderView(VIEWS[target.page], makeCtx(current.controller, state.device), target.params);
       if (mine !== seq) return;
-      view.replaceChildren(...deviceBanners(state.device), node);
+      paintDeviceBanners(true);
+      view.replaceChildren(shell.banners, node);
     } else {
       state.device = null;
       state.page = null;
@@ -295,10 +319,24 @@ async function loadDevice(id) {
   }
 }
 
-/** 当前设备的提示横幅: 适配器是实验性的、设备离线或凭据失效。 */
+/** 当前设备的提示横幅: 有没保存的修改、适配器是实验性的、设备离线或凭据失效。 */
 function deviceBanners(d) {
   if (!d) return [];
   const out = [];
+  const u = d.unsaved;
+  if (u) {
+    // 这类设备改完配置只改了运行配置, 要另外"保存配置"才会写进 FLASH
+    const canSave = (d.capabilities?.writes ?? []).includes('config.save');
+    out.push(h('div', { class: 'banner warn has-actions', 'data-banner': 'unsaved' }, icon('alert'),
+      h('div', { class: 'banner-text' },
+        h('strong', null, `有 ${u.ops.length} 处修改还没保存到交换机`), ' —— 重启或断电之后会丢失。',
+        h('div', { class: 'muted small' }, `最早 ${ago(u.since)}，最近 ${ago(u.last)}${u.ops.length ? `：${u.ops.at(-1).title}` : ''}`)),
+      canSave
+        ? h('div', { class: 'banner-actions' },
+          button('保存配置', { variant: 'primary', size: 'sm', icon: 'save', onClick: saveConfig }),
+          button('我已在别处保存', { variant: 'ghost', size: 'sm', title: '例如已经在交换机自己的管理页面上保存过了：面板看不到那边的操作，由你来清掉这条提醒', onClick: dismissUnsaved }))
+        : null));
+  }
   if (d.adapterMaturity === 'experimental') {
     const readOnly = !(d.capabilities?.writes ?? []).length;
     out.push(h('div', { class: 'banner warn' }, icon('alert'), h('div', null, readOnly
@@ -309,6 +347,44 @@ function deviceBanners(d) {
   if (kind === 'offline') out.push(h('div', { class: 'banner danger' }, icon('alert'), h('div', null, `这台设备当前离线${d.lastOk ? `（最后在线 ${new Date(d.lastOk).toLocaleTimeString('zh-CN', { hour12: false })}）` : ''}，下面的页面可能加载失败。`, ' ', h('a', { href: '#/', onclick: closeNav }, '查看所有设备'))));
   if (kind === 'auth') out.push(h('div', { class: 'banner danger' }, icon('alert'), h('div', null, '面板保存的账号密码已被设备拒绝（可能是交换机上的密码改过了）。', ' ', h('a', { href: `#/devices/${d.id}/edit`, onclick: closeNav }, '更新设备密码'))));
   return out;
+}
+
+/** 提醒条只在内容真的变了的时候才重画: 设备列表每 5 秒刷新一次, 每次都重画会打断正在点的按钮。
+ *  相对时间按分钟取整 —— 显示出来的文字要变了, 才算"变了"。 */
+let bannerStamp = null;
+const bannerStampOf = (d) => (d ? JSON.stringify([
+  healthKind(d), d.lastOk, d.lastError, d.adapterMaturity,
+  d.unsaved ? [d.unsaved.ops.length, d.unsaved.ops.at(-1)?.title, Math.floor((Date.now() - d.unsaved.since) / 60_000), Math.floor((Date.now() - d.unsaved.last) / 60_000)] : null,
+  (d.capabilities?.writes ?? []).includes('config.save'),
+]) : '');
+
+function paintDeviceBanners(force = false) {
+  if (!shell.banners) return;
+  const stamp = bannerStampOf(state.device);
+  if (force || stamp !== bannerStamp) {
+    bannerStamp = stamp;
+    shell.banners.replaceChildren(...deviceBanners(state.device));
+  }
+}
+
+/** 把当前设备的运行配置保存到 FLASH (提醒条上的按钮)。 */
+async function saveConfig() {
+  try {
+    await api.device(state.device.id).op('config.save', {});
+    toast('配置已保存到 FLASH', 'ok');
+  } catch (err) {
+    toastError(err);
+  }
+  await refreshDeviceList(); // 提醒条据面板记录的状态重画
+}
+
+async function dismissUnsaved() {
+  try {
+    await api.device(state.device.id).unsavedDismiss();
+  } catch (err) {
+    toastError(err);
+  }
+  await refreshDeviceList();
 }
 
 // ── 登录 / 初始化 / 退出 ──────────────────────────────────────────────

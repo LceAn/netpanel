@@ -93,6 +93,9 @@ const CASES = {
   'lag.delete': () => ({ submit: 'get', params: { groups: [2] } }), // 删掉上一步建的第 2 组
 };
 
+/** 个别操作成功时设备的提示不是 "操作成功" (见模拟器里的 SUCCESS_TIP)。 */
+const TIP = { 'config.save': 'Operation successful.' };
+
 test('契约: 每个写操作都按原厂表单的方式提交, 设备回答 "操作成功"', async () => {
   // 云管理开着时不允许改设备描述 (校验会拦下来), 先把模拟器的云管理关掉
   const system = mock.V('SystemInfoRpm');
@@ -103,7 +106,7 @@ test('契约: 每个写操作都按原厂表单的方式提交, 设备回答 "�
     for (const [name, build] of Object.entries(CASES)) {
       const { params, submit } = await build();
       const res = await parts.manager.submit(id, name, params);
-      assert.equal(res.tip, '操作成功', name);
+      assert.equal(res.tip, TIP[name] ?? '操作成功', name);
       const write = mock.writes.at(-1);
       assert.equal(write.submit, submit, `${name}: 实际是 ${write.method} /${write.path}`);
       done.push(name);
@@ -121,6 +124,19 @@ test('契约: 每个写操作都按原厂表单的方式提交, 设备回答 "�
   } finally {
     system.mngt_switch = managed;
   }
+});
+
+test('交换机在提示里说没接受 (旧密码错误、配置文件不对) → 如实报错, 不当成成功; 设备也照常在线', async () => {
+  await assert.rejects(
+    parts.manager.submit(id, 'user.account', { username: 'admin', oldPassword: 'wrong-pass-1', newPassword: 'admin', confirmPassword: 'admin', confirm: true }),
+    (err) => err.code === 'REJECTED' && err.status === 502 && /旧密码错误/.test(err.message),
+  );
+  assert.equal((await read('user')).username, 'admin', '账户没有被改');
+  await assert.rejects(
+    parts.manager.restore(id, { name: 'bad.cfg', data: Buffer.from('this is not a config file') }),
+    (err) => err.code === 'REJECTED' && /配置文件/.test(err.message),
+  );
+  assert.equal(parts.manager.describe(id).health, 'online', '设备拒绝了操作, 但设备本身没有问题');
 });
 
 test('提交方式不对 → 交换机直接断开连接 (2.0.0 用 POST 请求备份接口, 在真机上也是这样失败)', async () => {

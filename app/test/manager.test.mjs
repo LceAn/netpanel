@@ -10,6 +10,8 @@ import { DeviceManager, HEALTH } from '../src/core/manager.mjs';
 import { AppError } from '../src/core/errors.mjs';
 import { makeWorld } from '../testkit/fake-adapter.mjs';
 import { openDeviceStore } from '../src/core/store/devices.mjs';
+import { readJson } from '../src/core/store/json-file.mjs';
+import { openUnsaved } from '../src/core/store/unsaved.mjs';
 import { openVault } from '../src/core/store/vault.mjs';
 
 const failsWith = (code, re) => (err) => {
@@ -19,13 +21,16 @@ const failsWith = (code, re) => (err) => {
   return true;
 };
 
-function makeManager(world, { settings } = {}) {
+const FAST = { get: () => ({ pollIntervalSec: 0.2, statsIntervalSec: 0.2 }) };
+
+function makeManager(world, { settings, unsaved = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'netpanel-mgr-'));
   const store = openDeviceStore(join(dir, 'devices.json'), openVault(join(dir, 'secret.key')), { adapterExists: (id) => world.registry.has(id) });
   const mgr = new DeviceManager({
     store,
     adapters: world.registry,
-    settings: settings ?? { get: () => ({ pollIntervalSec: 0.2, statsIntervalSec: 0.2 }) },
+    settings: settings ?? FAST,
+    ...(unsaved ? { unsaved: openUnsaved(join(dir, 'unsaved.json'), { log: () => {} }) } : {}),
   });
   return { mgr, store, dir };
 }
@@ -288,6 +293,169 @@ test('后台轮询: start() 之后自己按间隔刷新, stop() 后停止并释�
     await delay(1300);
     assert.equal(d.reads.length, after, 'stop() 之后不应再有读取');
     assert.ok(d.logouts >= 1);
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+// ── 未保存的修改 ──────────────────────────────────────────────────────
+
+/** 一个"改完要另外保存"的假世界: 能改环回保护、保存配置、重启, 另有不动配置的 MAC 搜索。 */
+const makeSaveWorld = () => makeWorld({ features: ['statsDetail', 'needsSave'], writes: ['loop.set', 'config.save', 'system.reboot', 'mac.search'] });
+
+/** 面板重启: 同一个数据目录, 一切重新打开。 */
+function reopen(ctx, world) {
+  const store = openDeviceStore(join(ctx.dir, 'devices.json'), openVault(join(ctx.dir, 'secret.key')), { adapterExists: (id) => world.registry.has(id) });
+  return new DeviceManager({ store, adapters: world.registry, settings: FAST, unsaved: openUnsaved(join(ctx.dir, 'unsaved.json'), { log: () => {} }) });
+}
+
+const bind = (ctx, world, url = 'http://192.0.2.10') => {
+  const d = world.makeDevice(url);
+  world.devices.set(d.url, d);
+  return ctx.mgr.add({ name: 'A', url: d.url, adapter: 'fake', username: 'admin', password: 'pw' }).then((rec) => ({ d, rec }));
+};
+
+test('未保存的修改: 改动配置的操作各记一笔, 查询类的不记; 设备拒绝的不算; 保存成功之后清掉', async () => {
+  const world = makeSaveWorld();
+  const ctx = makeManager(world, { unsaved: true });
+  try {
+    const { d, rec } = await bind(ctx, world);
+    assert.equal(rec.needsSave, true);
+    assert.equal(rec.unsaved, null);
+
+    await ctx.mgr.submit(rec.id, 'mac.search', { mac: 'aa:bb:cc:dd:ee:ff', vid: '' }); // 只是查询
+    assert.equal(ctx.mgr.describe(rec.id).unsaved, null);
+
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    const first = ctx.mgr.describe(rec.id).unsaved;
+    assert.deepEqual(Object.keys(first).sort(), ['last', 'ops', 'since']);
+    assert.equal(first.ops.length, 1);
+    assert.deepEqual(Object.keys(first.ops[0]).sort(), ['at', 'op', 'title']);
+    assert.equal(first.ops[0].op, 'loop.set');
+    assert.equal(first.ops[0].title, '设置环回保护');
+    assert.ok(Math.abs(first.since - Date.now()) < 5000);
+
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: false });
+    const two = ctx.mgr.describe(rec.id).unsaved;
+    assert.deepEqual(two.ops.map((o) => o.op), ['loop.set', 'loop.set']);
+    assert.equal(two.since, first.since, 'since 是最早那处修改的时间');
+    assert.ok(two.last >= two.since);
+
+    d.reject = 'loop.set';
+    await assert.rejects(ctx.mgr.submit(rec.id, 'loop.set', { enabled: true }), failsWith('REJECTED'));
+    await assert.rejects(ctx.mgr.submit(rec.id, 'loop.set', { enabled: 'yes' }), failsWith('BAD_PARAM'));
+    assert.equal(ctx.mgr.describe(rec.id).unsaved.ops.length, 2, '设备没有接受 (或根本没发出去) 的操作不算修改');
+
+    d.reject = 'config.save';
+    await assert.rejects(ctx.mgr.submit(rec.id, 'config.save', {}), failsWith('REJECTED'));
+    assert.equal(ctx.mgr.describe(rec.id).unsaved.ops.length, 2, '保存失败了, 修改还是没保存');
+
+    d.reject = null;
+    await ctx.mgr.submit(rec.id, 'config.save', {});
+    assert.equal(ctx.mgr.describe(rec.id).unsaved, null, '保存成功之后清掉');
+
+    // 返回给调用方的是副本: 改它不会影响记录本身
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    ctx.mgr.describe(rec.id).unsaved.ops.length = 0;
+    assert.equal(ctx.mgr.describe(rec.id).unsaved.ops.length, 1);
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('未保存的修改: 记录在数据目录里, 面板重启后还在; 设备重启过就清掉', async () => {
+  const world = makeSaveWorld();
+  const ctx = makeManager(world, { unsaved: true });
+  try {
+    const { d, rec } = await bind(ctx, world);
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+
+    // 设备一直在运行 (运行时间正常增长) → 不清
+    d.uptime = 3600;
+    await ctx.mgr.refresh(rec.id);
+    assert.equal(ctx.mgr.describe(rec.id).unsaved.ops.length, 1);
+
+    // 面板重启: 同一个数据目录里重新打开, 记录还在
+    await ctx.mgr.stop();
+    const again = reopen(ctx, world);
+    try {
+      assert.equal(again.describe(rec.id).unsaved?.ops.length, 1);
+      d.uptime = 3700;
+      await again.refresh(rec.id);
+      assert.equal(again.describe(rec.id).unsaved?.ops.length, 1, '设备没有重启过, 记录保留');
+
+      // 设备重启了 (断电, 或者在原厂页面上重启): 运行时间比上一次短
+      d.uptime = 20;
+      await again.refresh(rec.id);
+      assert.equal(again.describe(rec.id).unsaved, null, '运行配置已经回到启动时的配置, 未保存的修改不复存在');
+    } finally {
+      await again.stop();
+    }
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('未保存的修改: 面板没开着的时候设备重启过, 第一次轮询就能发现', async () => {
+  const world = makeSaveWorld();
+  const ctx = makeManager(world, { unsaved: true });
+  try {
+    const { d, rec } = await bind(ctx, world);
+    const unsaved = openUnsaved(join(ctx.dir, 'unsaved.json'));
+    // 一小时前做的修改, 而设备是十分钟前才开机的 → 修改是在这次开机之前做的, 已经丢了
+    unsaved.add(rec.id, 'loop.set', '设置环回保护', Date.now() - 3600_000);
+    d.uptime = 600;
+    const mgr = reopen(ctx, world);
+    try {
+      await mgr.refresh(rec.id);
+      assert.equal(mgr.describe(rec.id).unsaved, null);
+
+      // 修改是两分钟前做的, 设备已经开了两小时 → 设备在那之后没有重启过, 记录保留
+      unsaved.add(rec.id, 'loop.set', '设置环回保护', Date.now() - 120_000);
+      d.uptime = 7200;
+      await mgr.refresh(rec.id);
+      assert.equal(mgr.describe(rec.id).unsaved?.ops[0].op, 'loop.set');
+    } finally {
+      await mgr.stop();
+    }
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('未保存的修改: 重启之后不存在了; 用户可以手动清掉提醒; 删除设备时记录一并清掉', async () => {
+  const world = makeSaveWorld();
+  const ctx = makeManager(world, { unsaved: true });
+  try {
+    const { rec } = await bind(ctx, world);
+    const file = join(ctx.dir, 'unsaved.json');
+
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    await ctx.mgr.submit(rec.id, 'system.reboot', { save: true, confirm: true });
+    assert.equal(ctx.mgr.describe(rec.id).unsaved, null, '重启之后不存在没保存的修改 (保存了的还在, 没保存的已经丢了)');
+
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    assert.equal(ctx.mgr.dismissUnsaved(rec.id).unsaved, null, '在原厂页面上保存过了: 由用户清掉提醒');
+
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    assert.deepEqual(Object.keys(readJson(file, {})), [rec.id]);
+    await ctx.mgr.remove(rec.id);
+    assert.deepEqual(readJson(file, {}), {}, '设备删除后它的记录也删掉');
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test('不需要另外保存的设备 (适配器没有 needsSave 能力): 不跟踪', async () => {
+  const world = makeWorld();
+  const ctx = makeManager(world, { unsaved: true });
+  try {
+    const { rec } = await bind(ctx, world);
+    await ctx.mgr.submit(rec.id, 'loop.set', { enabled: true });
+    const d = ctx.mgr.describe(rec.id);
+    assert.equal(d.needsSave, false);
+    assert.equal(d.unsaved, null);
+    assert.deepEqual(readJson(join(ctx.dir, 'unsaved.json'), {}), {});
   } finally {
     cleanup(ctx);
   }

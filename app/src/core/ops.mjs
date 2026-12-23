@@ -6,6 +6,9 @@
 //   refresh     成功后回读哪些页面                danger      必须明确确认 (params.confirm === true)
 //   confirmText 需要手工输入的确认文字            expectDisconnect  设备处理时会断开连接 (重启、复位)
 //   result      结果用哪个模型表示 (结果就在提交的返回里, 例如 MAC 搜索)
+//   transient   只是查询 / 检测 / 清统计, 不改动设备的配置
+//   settles     做完之后设备上不存在"改过但没保存"的配置: 保存配置、重启 (没保存的修改随之丢失)、恢复出厂
+// 对"改完要另外保存"的设备 (适配器能力 needsSave), 设备管理器会记下每个既不是 transient、也不是 settles 的操作 —— 见 core/store/unsaved.mjs
 // 不提供任意路径转发; 具体怎么编码发送由各适配器实现 (见 src/adapters/*)。
 //
 // 参数取值沿用第一代适配器 (TP-Link 旧版 Web 界面) 的编码, 例如速率/双工:
@@ -110,6 +113,7 @@ export const OPS = {
   },
   'port.stats.clear': {
     title: '清空端口统计',
+    transient: true,
     refresh: ['stats'],
   },
 
@@ -126,6 +130,7 @@ export const OPS = {
   'system.reboot': {
     title: '重启交换机',
     danger: true,
+    settles: true, // 重启之后运行配置就是启动配置: 保存了的还在, 没保存的已经丢了
     expectDisconnect: true,
     validate(p, ctx, c) {
       c.that(typeof p.save === 'boolean', '请指明重启前是否保存配置');
@@ -135,10 +140,12 @@ export const OPS = {
     title: '恢复出厂设置',
     danger: true,
     confirmText: 'RESET',
+    settles: true,
     expectDisconnect: true,
   },
   'config.save': {
     title: '保存配置',
+    settles: true,
   },
 
   // ── IP / 账户 / 云管理 ───────────────────────────────────────────────
@@ -239,6 +246,7 @@ export const OPS = {
   },
   'mac.search': {
     title: '搜索 MAC 地址',
+    transient: true,
     result: 'macSearch', // 结果就在提交返回的页面里
     validate(p, ctx, c) {
       c.that(normalizeMac(p.mac) !== null, 'MAC 地址不合法');
@@ -278,6 +286,7 @@ export const OPS = {
   },
   'cable.run': {
     title: '线缆检测',
+    transient: true,
     ctxPage: 'cable',
     result: 'cable',
     validate(p, ctx, c) {
