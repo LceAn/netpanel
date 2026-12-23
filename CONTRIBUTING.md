@@ -17,10 +17,10 @@ node --test                 # 跑全部测试 (约 15 秒)
 ```bash
 node scripts/mock-switch.mjs 8269                 # 旧版 Web 界面的模拟交换机 (MOCK_PROFILE=lab 预置一份有内容的配置)
 node scripts/mock-json-switch.mjs 8280            # 新版 (JSON 接口) 的模拟交换机
-PANEL_PORT=8210 node server.mjs              # 在 8210 端口起一个开发用的面板 (数据在 app/data/ 里)
+PANEL_PORT=8210 PANEL_DATA_DIR=/tmp/netpanel-dev node server.mjs   # 在 8210 端口起一个开发用的面板 (数据单独放, 不和平时的面板混在一起)
 ```
 
-打开 `http://127.0.0.1:8210` 创建账号，然后添加 `http://127.0.0.1:8269`（账号 `admin` / `admin`）。两个模拟器都记录收到的每个写请求，可以核对面板发给交换机的内容。
+打开 `http://127.0.0.1:8210` 创建账号，然后添加 `http://127.0.0.1:8269`（账号 `admin` / `admin`）。两个模拟器都记录收到的每个写请求，可以核对面板发给交换机的内容。不设 `PANEL_DATA_DIR` 时数据在 `app/data/` 里——那是平时运行面板用的目录。
 
 ## 项目结构
 
@@ -53,6 +53,7 @@ PANEL_PORT=8210 node server.mjs              # 在 8210 端口起一个开发用
 - 保持零依赖：确有需要引入依赖时，先在 Issue 里说明理由。
 - 代码注释用中文，解释"为什么这样做"而不是"做了什么"；错误信息和界面文案是给使用者看的，说清楚出了什么问题、该怎么办。
 - 提交前跑一遍 `node --test`。CI 会在 Node 20 / 22 / 24 上运行测试并构建 Docker 镜像。
+- 改动了使用者看得到的东西（新功能、接口、命令行、指标、修掉的问题），就在 [CHANGELOG.md](CHANGELOG.md) 最上面的「未发布」一节里加一条；没有这一节就新建一个。
 
 ## 帮忙验证实验性适配器
 
