@@ -132,6 +132,9 @@ const HTML_HEADERS = { 'Content-Type': 'text/html', Connection: 'close' };
 const SUCCESS_TIP = {
   // 真机上没执行过保存; 依据是原厂"保存配置"页面的脚本只把 "Operation successful." 当成功, 别的提示都显示成"保存配置失败"
   savingconfig: 'Operation successful.',
+  // 真机实测: 这两个功能互斥, 成功时会顺带说明另一个功能的情况 (文字是全角逗号)
+  qos_bandwidth_set: '成功，配置了入口带宽限制的端口风暴抑制将会失效',
+  qos_storm_set: '成功，配置了风暴抑制的端口入口带宽限制将会失效',
 };
 
 export class MockSwitch {

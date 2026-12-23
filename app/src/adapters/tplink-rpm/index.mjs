@@ -15,7 +15,8 @@ const textOf = (result) => result.body.toString('utf8').trim();
 const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
 /** 设备在响应页的 tip 里报告结果, 成败要看它说了什么, 不能"回了话就算成功"。
- *  实测 (中文界面的固件) 的成功提示是 "操作成功", 各类操作都一样; 原厂"保存配置"页面的脚本只把 "Operation successful." 当成功。
+ *  实测 (中文界面的固件) 的成功提示大多是 "操作成功"; 原厂"保存配置"页面的脚本只把 "Operation successful." 当成功;
+ *  设置端口限速 / 风暴抑制成功时是 "成功，配置了…的端口…将会失效" (两个功能互斥, 顺带说明另一个) —— 所以认 "成功" 两个字, 不认整句。
  *  认不出的提示按"没有接受"处理并带上设备原话 —— 把成功误报成失败只是吓一跳, 把失败报成成功才会让人以为配置改了。
  *  带结果模型的操作 (MAC 搜索、线缆检测) 的 tip 是说明文字, 例如 "未找到MAC地址", 不算失败 —— 结果看 data。 */
 const DONE = /成功|\bsucc/i; // 成功 / success / successful / succeeded (不含 unsuccessful)

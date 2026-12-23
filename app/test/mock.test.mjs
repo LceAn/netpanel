@@ -93,8 +93,13 @@ const CASES = {
   'lag.delete': () => ({ submit: 'get', params: { groups: [2] } }), // 删掉上一步建的第 2 组
 };
 
-/** 个别操作成功时设备的提示不是 "操作成功" (见模拟器里的 SUCCESS_TIP)。 */
-const TIP = { 'config.save': 'Operation successful.' };
+/** 个别操作成功时设备的提示不是 "操作成功" (真机实测的文字, 见模拟器里的 SUCCESS_TIP)。
+ *  设置端口限速 / 风暴抑制成功时, 设备会顺带说明与它互斥的另一个功能 —— 都带 "成功", 适配器据此判定成功, 并把原话显示给用户。 */
+const TIP = {
+  'config.save': 'Operation successful.',
+  'qos.bandwidth': '成功，配置了入口带宽限制的端口风暴抑制将会失效',
+  'qos.storm': '成功，配置了风暴抑制的端口入口带宽限制将会失效',
+};
 
 test('契约: 每个写操作都按原厂表单的方式提交, 设备回答 "操作成功"', async () => {
   // 云管理开着时不允许改设备描述 (校验会拦下来), 先把模拟器的云管理关掉
