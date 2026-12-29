@@ -1,94 +1,94 @@
 # NetPanel
 
+> Self-hosted management plane for LAN switches: one panel for many devices, a modern interface, Prometheus metrics and a command-line tool.
+
 [![CI](https://github.com/LceAn/netpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/LceAn/netpanel/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/package-json/v/LceAn/netpanel?filename=app%2Fpackage.json&label=version)](app/package.json)
-[![Node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=node.js&logoColor=white)](https://nodejs.org)
-[![License](https://img.shields.io/github/license/LceAn/netpanel)](LICENSE)
+[![Node 20+](https://img.shields.io/badge/node-%E2%89%A520-339933)](https://nodejs.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](app/package.json)
 
-**自托管的局域网交换机管理面板。** 一个面板管理多台交换机，界面重新做了一遍，顺带把 Prometheus 指标和命令行补上。
+English · [简体中文](README.zh-CN.md)
 
-它不刷固件、不改硬件，只是通过交换机自己的 Web 管理接口读写配置——随时可以回到原厂页面。
-目前实测 **TP-LINK TL-SG2008D**；JetStream 新界面（T1600G / T2600G 一类）是实验性只读适配，详见[支持的设备](#支持的设备)。
-想直接跑起来？跳到[快速开始](#快速开始)。
+NetPanel manages LAN switches from one self-hosted panel. It does not flash firmware or change hardware; it talks to each switch's own web management interface, so you can always go back to the vendor page. The panel brings several switches into a single dashboard with polling, traffic history and health status, exposes Prometheus metrics, and ships a CLI (`switchctl`) that shares the same core. It is verified on the **TP-LINK TL-SG2008D**; newer JetStream interfaces (T1600G / T2600G class) are an experimental read-only adapter, see [Supported devices](#supported-devices). In a hurry? Jump to [Quick Start](#quick-start).
 
-![全部设备](docs/screenshots/dashboard.png)
+![All devices](docs/screenshots/dashboard.png)
 
-> 非官方项目，与 TP-LINK 无关联。修改配置、重启、升级固件会改动正在运行的设备，使用前请看[验证情况](#验证情况)。
+> Unofficial project, not affiliated with TP-LINK. Changing configuration, rebooting or upgrading firmware affects live equipment; read [Verification status](#verification-status) first.
 
-## 为什么要有它
+## Why NetPanel
 
-原厂的 Web 界面能用，但难用：一次只能管一台、每次登录都要输设备密码、页面是十几年前的风格。NetPanel 想解决的就是这些：
+Vendor web interfaces work, but they are painful: one device at a time, a device password on every login, a page design from a decade ago. NetPanel addresses exactly that:
 
-- **一个面板，多台交换机。** 绑定一次，之后所有交换机在同一个页面里，带在线状态和流量趋势。
-- **零依赖。** 只要 Node.js ≥ 20。不用 `npm install`，没有构建步骤，没有数据库。
-- **自己的账号。** 面板有管理员账号；交换机的密码加密保存在面板的数据目录里，浏览器不再需要知道它。
-- **一套模型，四处复用。** 面板把交换机的数据整理成统一的模型，界面、接口、指标、命令行都只认这套模型——新增一种设备只需要加一个适配器。
-- **不替你冒险。** 写操作走白名单，参数先校验再发送，写请求绝不自动重试；危险操作必须二次确认；交换机说「没接受」就不会显示成功。
-- **不丢修改。** 改完配置要另外保存的交换机（TL-SG2008D 就是），面板记着哪些修改还没保存，在界面、命令行和指标里一直提醒到保存为止。
+- **One panel, many switches.** Bind each switch once; afterwards all of them live in one place with online status and traffic trends.
+- **Zero dependencies.** Only Node.js 20 or newer is required. No `npm install`, no build step, no database.
+- **Its own account.** The panel has an administrator account; switch passwords are stored encrypted in the panel's data directory, and the browser never needs to know them.
+- **One model, four consumers.** The panel normalises switch data into a canonical model that the UI, HTTP API, metrics and CLI all share. Supporting a new device means adding one adapter.
+- **No unnecessary risk.** Writes go through a whitelist with parameter validation before anything is sent; write requests are never retried automatically; dangerous actions require explicit confirmation; and if a switch says it did not accept an operation, the panel does not report success.
+- **Nothing gets lost.** For switches that keep runtime configuration separate from saved configuration (the TL-SG2008D does), the panel tracks unsaved changes and reminds you in the UI, the CLI and the metrics until they are saved.
 
-## 功能
+## Features
 
-**多设备**
+**Multiple devices**
 
-- 绑定、编辑、停用、删除交换机；添加时自动识别厂商 / 型号 / 固件 / 端口数
-- 总览页：每台一张卡片（在线状态、端口小图、收发流量与趋势、运行时间），支持搜索、按状态和标签筛选、表格视图
-- 侧边栏按设备组织功能菜单，顶栏可在设备之间切换并停留在同一功能页
-- 面板在后台轮询并缓存，开多少个标签页都不会增加交换机的负担
+- Bind, edit, disable and delete switches; adding a device automatically identifies vendor, model, firmware and port count.
+- Overview page with one card per switch (status, port mini-map, RX / TX traffic and trend, uptime); search, status and tag filters, and a table view.
+- The sidebar organises features per device; the top bar switches between devices while staying on the same feature page.
+- The panel polls in the background and caches results, so opening more browser tabs does not add load to the switches.
 
-**设备管理**（以已适配的 TL-SG2008D 为例，原厂 22 个功能页全部覆盖）
+**Device management** (for the supported TL-SG2008D, all 22 pages of the stock web UI are covered)
 
-| 分组 | 页面 |
-|---|---|
-| 概览 | 设备信息、云管理状态、端口面板（实时速率 + 迷你趋势）、流量趋势、单端口快捷配置 |
-| 系统 | 系统信息、IP 设置、固定 IP、设备账户、云管理、系统工具（保存配置 / 备份 / 还原 / 重启 / 恢复出厂）、固件升级（在线与本地） |
-| 二层交换 | 端口配置、链路聚合、端口隔离、MAC 搜索 |
-| 监控 | 端口统计（含单口报文明细和实时速率）、端口镜像、线缆检测、环回保护 |
-| VLAN | 802.1Q VLAN、PVID、端口 VLAN、MTU VLAN |
-| QoS | QoS 模式与端口优先级、带宽控制、风暴抑制 |
+| Group | Pages |
+| --- | --- |
+| Overview | Device information, cloud management status, port panel (live rates and mini trends), traffic trends, per-port quick settings |
+| System | System information, IP settings, fallback fixed IP, device accounts, cloud management, system tools (save configuration / backup / restore / reboot / factory reset), firmware upgrade (online and local) |
+| Layer 2 switching | Port configuration, link aggregation, port isolation, MAC search |
+| Monitoring | Port statistics (including per-port frame breakdown and live rates), port mirroring, cable diagnostics, loop prevention |
+| VLAN | 802.1Q VLAN, PVID, port VLAN, MTU VLAN |
+| QoS | QoS mode and port priority, bandwidth control, storm control |
 
-**运维**
+**Operations**
 
-- `switchctl` 命令行：脚本、计划任务、SSH 里都能用；不依赖面板也能直接操作一台交换机
-- 「未保存的修改」提醒：设备页顶部、侧边栏、总览卡片，`switchctl unsaved`，以及指标 `switch_config_unsaved`
-- `/metrics`：Prometheus 格式的指标（在线状态、端口链路与速率、流量、错误包……）
+- `switchctl` command-line tool: usable in scripts, scheduled tasks and over SSH; it can operate a switch directly without a running panel.
+- Unsaved-change tracking: shown on the device page header, in the sidebar, on overview cards, via `switchctl unsaved`, and as the metric `switch_config_unsaved`.
+- `/metrics`: Prometheus-format metrics (online status, port link and speed, traffic, error counters and more).
 
-**界面**
+**Interface**
 
-深色 / 浅色主题，窄屏和手机可用，危险操作二次确认（恢复出厂需要输入 `RESET`）。
+Light and dark themes, usable on narrow and mobile screens; dangerous actions require a second confirmation (factory reset requires typing `RESET`).
 
-| 浅色 | 深色 |
-|---|---|
-| ![设备概览](docs/screenshots/device-overview.png) | ![设备概览（深色）](docs/screenshots/device-overview-dark.png) |
+| Light | Dark |
+| --- | --- |
+| ![Device overview](docs/screenshots/device-overview.png) | ![Device overview (dark)](docs/screenshots/device-overview-dark.png) |
 
 <details>
-<summary>更多截图：全部设备（深色）、设备管理、802.1Q VLAN、手机宽度</summary>
+<summary>More screenshots: all devices (dark), device management, 802.1Q VLAN, mobile width</summary>
 
-| 全部设备（深色） | 设备管理 |
-|---|---|
-| ![全部设备（深色）](docs/screenshots/dashboard-dark.png) | ![设备管理](docs/screenshots/devices.png) |
+| All devices (dark) | Device management |
+| --- | --- |
+| ![All devices (dark)](docs/screenshots/dashboard-dark.png) | ![Device management](docs/screenshots/devices.png) |
 
-| 802.1Q VLAN | 手机宽度 |
-|---|---|
-| ![802.1Q VLAN](docs/screenshots/vlans.png) | <img src="docs/screenshots/mobile.png" alt="手机宽度" width="390"> |
+| 802.1Q VLAN | Mobile width |
+| --- | --- |
+| ![802.1Q VLAN](docs/screenshots/vlans.png) | <img src="docs/screenshots/mobile.png" alt="Mobile width" width="390"> |
 
 </details>
 
-*截图里是模拟交换机的数据（<a href="#没有交换机也能体验">见下文</a>），设备名称、MAC、地址都是虚构的。*
+*The screenshots show the mock switch described under [Try it without a switch](#try-it-without-a-switch); device names, MAC addresses and IP addresses are fictional.*
 
-## 支持的设备
+## Supported devices
 
-| 设备 | 适配器 | 状态 |
-|---|---|---|
-| TP-LINK **TL-SG2008D**（硬件 3.0，固件 1.8.1） | `tplink-rpm` 旧版 Web 界面 | **已实测**：读取逐项核对过；不改变配置的写操作也在真机上执行过 |
-| 使用同一套 `*Rpm.htm` 页面的其它 TP-LINK 交换机 | `tplink-rpm` | 协议相同，未逐一验证 |
-| TP-LINK JetStream 系列，新版 Web 界面（如 T1600G / T2600G，固件 3.x） | `tplink-json` | **实验性，只读**：按公开的逆向资料实现，没有在真机上验证过 |
+| Device | Adapter | Status |
+| --- | --- | --- |
+| TP-LINK **TL-SG2008D** (hardware 3.0, firmware 1.8.1) | `tplink-rpm` legacy web UI | **Verified**: every read checked item by item on real hardware; writes that do not change configuration were also executed on the device |
+| Other TP-LINK switches serving the same `*Rpm.htm` pages | `tplink-rpm` | Same protocol, not individually verified |
+| TP-LINK JetStream series with the newer web UI (e.g. T1600G / T2600G, firmware 3.x) | `tplink-json` | **Experimental, read-only**: implemented from public reverse-engineering notes, not verified on hardware |
 
-界面会按设备的能力显示它支持的页面；实验性适配器的设备会显示醒目的横幅，并且只能查看。
+The interface shows only the pages a device supports. Devices on an experimental adapter carry a prominent banner and can only be read.
 
-## 快速开始
+## Quick Start
 
-需要 Node.js 20 或更高版本。
+Requires Node.js 20 or newer.
 
 ```bash
 git clone https://github.com/LceAn/netpanel.git
@@ -96,17 +96,17 @@ cd netpanel/app
 node server.mjs
 ```
 
-打开 <http://127.0.0.1:8208>：
+Open <http://127.0.0.1:8208>:
 
-1. **创建面板的管理员账号**（只在第一次）。
-2. 进入「设备管理」→「添加设备」，填交换机的地址和它自己的管理账号。
-3. 点「测试连接」——面板会登录交换机，读出型号、固件和端口数。确认无误后保存。
+1. **Create the panel administrator account** (first run only).
+2. Go to Device Management → Add device and enter the switch address and its own management account.
+3. Click Test connection. The panel logs in to the switch and reads its model, firmware and port count. Save once the values are correct.
 
-Windows 下也可以直接双击 `app\start.cmd`。
+On Windows you can also double-click `app\start.cmd`.
 
-面板默认只监听 `127.0.0.1`，只有本机能打开；要从局域网里的其它电脑访问，见[配置](#配置)。
+By default the panel listens on `127.0.0.1` only, so only the local machine can reach it. To allow other computers on the LAN, see [Configuration](#configuration).
 
-交换机用的是 DHCP、地址变了？在「设备管理」里编辑那台设备的地址就行，不用改配置文件，也不用重启。
+If a switch uses DHCP and its address changes, edit the device's address in Device Management; no configuration file edit and no restart is needed.
 
 ## Docker
 
@@ -116,61 +116,59 @@ docker run -d --name netpanel --restart unless-stopped \
   -p 8208:8208 -v netpanel-data:/data netpanel
 ```
 
-打开 `http://<主机>:8208`，同样先创建账号、再添加交换机。`/data` 是数据目录（设备表、密钥、面板账号、设置、未保存修改的记录），用命名卷或自己的目录把它持久化。
+Open `http://<host>:8208`, create the account and add switches as above. `/data` is the data directory (device table, encryption key, panel account, settings, unsaved-change records); persist it with a named volume or your own directory. If you bind your own host directory, it must be writable by the container's `node` user (uid 1000).
 
-容器要能访问到交换机所在的网段。默认的 bridge 网络一般可以；不行就加 `--network host`。
+The container must be able to reach the switches' network. The default bridge network usually works; if not, add `--network host`.
 
-## 没有交换机也能体验
+## Try it without a switch
 
-仓库里带了两个模拟交换机（一台旧版界面、一台新版界面），数据是虚构的，写操作随便试：
+The repository ships two mock switches (one legacy interface, one newer interface) with fictional data; write operations are safe to try:
 
 ```bash
-# 终端 1、2：两个模拟交换机
+# Terminal 1 and 2: the two mock switches
 MOCK_PROFILE=lab node app/scripts/mock-switch.mjs 8269
 node app/scripts/mock-json-switch.mjs 8280
 
-# 终端 3：面板
+# Terminal 3: the panel
 PANEL_PORT=8210 node app/server.mjs
 ```
 
-打开 <http://127.0.0.1:8210> 创建账号，然后添加 `http://127.0.0.1:8269`（账号、密码都是 `admin`）和 `http://127.0.0.1:8280`（`admin` / `admin`）。模拟器会把收到的每个写请求打印到控制台。
+Open <http://127.0.0.1:8210>, create an account, then add `http://127.0.0.1:8269` and `http://127.0.0.1:8280` (username and password are `admin` / `admin` for both). The mocks print every write request they receive to the console.
 
-Windows CMD 没有 `VAR=value cmd` 这种写法，要先 `set MOCK_PROFILE=lab`、`set PANEL_PORT=8210`，再运行对应的命令。
+Windows CMD has no `VAR=value command` syntax: run `set MOCK_PROFILE=lab` and `set PANEL_PORT=8210` first, then run the commands.
 
-## 命令行
+## CLI
 
 ```bash
 cd app
 node bin/switchctl.mjs help
 ```
 
-（想直接敲 `switchctl`：`npm link`，或者加个别名。）
+To type `switchctl` directly, run `npm link` in `app/`, or create an alias.
 
-**两种用法：操作面板里已绑定的设备，或者临时指定一台交换机。**
+**Two modes: operate devices already bound to the panel, or point at a switch directly.**
 
 ```bash
-export NETPANEL_PASSWORD='…'            # 交换机的密码 (不给会隐藏输入)
+export NETPANEL_PASSWORD='...'            # switch password (prompted for, hidden, if omitted)
 
-# 不经过面板, 直接看一台交换机 —— 自动识别它是哪一代设备
+# Direct to a switch, bypassing the panel; the adapter is detected automatically
 node bin/switchctl.mjs --url http://192.168.2.21 --user admin status
 
-# 绑定到面板, 之后用名字或 id 指定
+# Bound to the panel; afterwards refer to the device by name or id
 node bin/switchctl.mjs devices add 客厅交换机 http://192.168.2.20 --user admin --tags 家里
 node bin/switchctl.mjs --device 客厅交换机 port set --ports 5,6 --speed 100f
 node bin/switchctl.mjs --device 客厅交换机 save
 node bin/switchctl.mjs --device 客厅交换机 backup --out "客厅-$(date +%F).cfg"
 ```
 
-Windows PowerShell 里环境变量写成 `$env:NETPANEL_PASSWORD='…'`，其余参数不变。
+In Windows PowerShell set the environment variable with `$env:NETPANEL_PASSWORD='...'`; the other arguments are unchanged.
 
-读取、修改、备份、VLAN、QoS、固件检查……全部命令都支持 `--json`，方便接 `jq`。**面板运行期间也可以用命令行**，两边改的是同一份数据。
+Reads, configuration changes, backups, VLANs, QoS and firmware checks all support `--json` for use with `jq`. The CLI works while the panel is running; both operate on the same data. Exit codes are `0` success, `1` failure, `2` usage error. For the full command list, options and confirmation rules for dangerous operations, see **[docs/cli.md](docs/cli.md)**.
 
-完整的命令列表、选项、退出码和危险操作的确认方式见 **[docs/cli.md](docs/cli.md)**。
-
-## Prometheus 指标
+## Prometheus metrics
 
 ```text
-GET /metrics        需要 Bearer 令牌 (设置页 →「显示」, 或 switchctl token)
+GET /metrics        requires a Bearer token (Settings → Show, or switchctl token)
 ```
 
 ```yaml
@@ -178,135 +176,133 @@ scrape_configs:
   - job_name: netpanel
     authorization:
       type: Bearer
-      credentials: <访问令牌>
+      credentials: <access token>
     static_configs:
       - targets: ['panel.lan:8208']
 ```
 
-`switch_up`、`switch_uptime_seconds`、`switch_port_up`、`switch_port_speed_bytes`、`switch_port_rx_rate_bytes` / `tx_rate_bytes`、`switch_port_rx_packets_total` / `errors_total`、`switch_cloud_connected` 等，标签为 `device`、`name`、`port`。指标读的是后台轮询的缓存，抓取再频繁也不碰交换机。完整列表和常用查询见 **[docs/api.md](docs/api.md#prometheus-指标)**。
+Exporters include `netpanel_up`, `netpanel_devices`, `switch_up`, `switch_info`, `switch_uptime_seconds`, `switch_ports_up`, `switch_rx_rate_bytes` / `switch_tx_rate_bytes`, `switch_port_up`, `switch_port_speed_bytes`, `switch_port_rx_rate_bytes` / `switch_port_tx_rate_bytes`, `switch_port_rx_packets_total` / `switch_port_rx_errors_total`, `switch_cloud_connected`, `switch_config_unsaved` and `switch_config_unsaved_age_seconds`. Device and port metrics use the labels `device`, `name` and (on port series) `port`. Metrics are served from the background polling cache, so frequent scrapes never touch the switches. The full list and example queries are in **[docs/api.md](docs/api.md)**.
 
-## 配置
+## Configuration
 
-环境变量优先，其次 `app/config.json`（参考 `app/config.example.json`），都没有就用默认值：
+Environment variables take precedence, then `app/config.json` (see `app/config.example.json`), then defaults:
 
-| 环境变量 | `config.json` | 默认 | 含义 |
-|---|---|---|---|
-| `PANEL_HOST` | `host` | `127.0.0.1` | 监听地址 |
-| `PANEL_PORT` | `port` | `8208` | 端口 |
-| `PANEL_DATA_DIR` | `dataDir` | `app/data` | 数据目录 |
-| `PANEL_CONFIG` | — | `app/config.json` | 配置文件路径 |
+| Environment variable | `config.json` | Default | Meaning |
+| --- | --- | --- | --- |
+| `PANEL_HOST` | `host` | `127.0.0.1` | Listen address |
+| `PANEL_PORT` | `port` | `8208` | Port |
+| `PANEL_DATA_DIR` | `dataDir` | `app/data` | Data directory |
+| `PANEL_CONFIG` | — | `app/config.json` | Path to the configuration file |
 
-交换机的地址**不在**配置文件里：在界面或命令行里添加，保存在数据目录中。
+Switch addresses are **not** in the configuration file: they are added in the UI or CLI and stored in the data directory.
 
-### 让局域网里的其它电脑访问
+### Let other computers on the LAN connect
 
-把监听地址设为 `0.0.0.0`（`PANEL_HOST=0.0.0.0` 或 `config.json` 里 `"host": "0.0.0.0"`），然后访问 `http://<这台电脑的 IP>:8208`。
+Set the listen address to `0.0.0.0` (`PANEL_HOST=0.0.0.0` or `"host": "0.0.0.0"` in `config.json`), then open `http://<this machine's IP>:8208`.
 
-面板本身只提供明文 HTTP；交换机的管理接口也是明文 HTTP。**只建议在可信的内网里这样用**，跨公网请放在带 TLS 的反向代理之后或通过 VPN。
+The panel itself serves plain HTTP, and switch management interfaces are plain HTTP too. **Only do this on a trusted LAN**; for access across the internet, place the panel behind a TLS reverse proxy or use a VPN.
 
-## 它是怎么工作的
+## How it works
 
 ```mermaid
 flowchart LR
-  W[浏览器] --> H[面板的 HTTP 接口]
+  W[Browser] --> H[Panel HTTP API]
   C[switchctl] --> M
   P[Prometheus] -->|/metrics| H
-  H --> M[设备管理器<br/>后台轮询 · 缓存 · 健康状态]
-  M --> A1[适配器<br/>旧版 Web 界面]
-  M --> A2[适配器<br/>新版 Web 界面]
-  A1 --> S1[交换机]
-  A2 --> S2[交换机]
+  H --> M[Device manager<br/>background polling, cache, health]
+  M --> A1[Adapter<br/>legacy web UI]
+  M --> A2[Adapter<br/>newer web UI]
+  A1 --> S1[Switch]
+  A2 --> S2[Switch]
 ```
 
-1. **面板用自己的账号登录。** 交换机的密码在添加设备时加密保存（AES-256-GCM），之后只在面板进程的内存里解密使用。
-2. **适配器把设备的数据整理成统一的模型。** 界面、接口、指标、命令行都只认这套模型，不接触设备的原始数据。新增一种设备就是新增一个适配器。
-3. **写操作走白名单。** 每个操作照搬原厂表单的提交方式（路径、编码、字段名），参数先校验再发送，没有任何“把请求原样转发给交换机”的通道。写请求不自动重试，连接中断时明确提示“结果未知”。
-4. **安全边界清楚。** 面板的写接口要求同源并带自定义请求头（防跨站伪造）；页面不拼接 HTML 字符串，设备返回的任何文本都作为纯文本显示；密码永远不会返回给浏览器。
+1. **The panel logs in with its own account.** Switch passwords are encrypted (AES-256-GCM) when a device is added and decrypted only in the panel process's memory.
+2. **Adapters normalise device data into one model.** The UI, HTTP API, metrics and CLI only see that model, never raw device data. Adding a device type means adding an adapter.
+3. **Writes go through a whitelist.** Every operation mirrors the vendor form submission (path, encoding, field names); parameters are validated before sending, and there is no generic "forward this request to the switch" channel. Write requests are not retried; if the connection drops, the panel reports clearly that the outcome is unknown.
+4. **Clear security boundary.** Panel write endpoints require same-origin and a custom request header (CSRF protection); the UI never assembles HTML strings, so any text returned by a device is rendered as plain text; passwords are never returned to the browser.
 
-想了解细节：[架构](docs/architecture.md) · [安全模型](docs/security.md) · [设备接口是怎么逆向出来的](docs/protocol.md)
+Details: [architecture](docs/architecture.md) · [security model](docs/security.md) · [how the device protocol was reverse-engineered](docs/protocol.md)
 
-## 项目结构
+## Project Structure
 
 ```
 netpanel/
-├─ app/                         面板本体
-│  ├─ server.mjs                启动入口
-│  ├─ bin/switchctl.mjs         命令行入口
+├─ app/                         The panel itself
+│  ├─ server.mjs                Startup entry point
+│  ├─ bin/switchctl.mjs         CLI entry point
 │  ├─ src/
-│  │  ├─ adapters/              每种设备协议一个目录 (tplink-rpm / tplink-json)
-│  │  ├─ core/                  与设备无关的部分: 模型、操作、设备管理器、存储、指标
-│  │  ├─ http/                  HTTP 服务: 路由、登录态、请求解析
-│  │  └─ cli/                   switchctl 的实现
-│  ├─ web/                      前端 (原生 ES 模块, 无框架)
-│  ├─ scripts/                  模拟交换机
-│  └─ test/                     测试与合成数据
-├─ docs/                        文档
-├─ tools/                       逆向分析时用的只读探测脚本
-└─ .github/workflows/           CI: Node 20 / 22 / 24 跑测试, 构建 Docker 镜像
+│  │  ├─ adapters/              One directory per device protocol (tplink-rpm / tplink-json)
+│  │  ├─ core/                  Device-independent parts: models, operations, device manager, storage, metrics
+│  │  ├─ http/                  HTTP server: routes, session, request parsing
+│  │  └─ cli/                   switchctl implementation
+│  ├─ web/                      Front end (native ES modules, no framework)
+│  ├─ scripts/                  Mock switches
+│  └─ test/                     Tests and synthetic fixtures
+├─ docs/                        Documentation
+├─ tools/                       Read-only probe scripts used while reverse-engineering
+└─ .github/workflows/           CI: tests on Node 20 / 22 / 24 and Docker image build
 ```
 
-## 测试
+## Testing
 
 ```bash
 cd app && node --test
 ```
 
-198 项测试，约 13 秒，不需要安装任何东西，也不需要真机：
+198 tests; no packages to install and no real switch required:
 
-- 单元测试：解析器、模型、操作校验与编码、存储与加密、指标格式
-- 进程内集成：用内存里的假适配器测设备管理器和 HTTP 接口的各种状态（离线、凭据失效、并发修改……）
-- 端到端：真实的适配器 + 模拟交换机 + 真实监听的面板，把初始化、登录、绑定设备、轮询、读写、指标、命令行完整走一遍
-- 契约：把每一个写操作逐个打到模拟交换机上。模拟交换机只接受原厂表单的提交方式（不对就断开连接，和真机一样），哪个操作的编码出了错都会在这里被拦下
+- Unit tests: parsers, models, operation validation and encoding, storage and encryption, metrics format.
+- In-process integration: the device manager and HTTP endpoints driven through an in-memory fake adapter (offline, expired credentials, concurrent modification, and more).
+- End-to-end: real adapters + mock switches + a real listening panel, covering setup, login, binding, polling, reads, writes, metrics and the CLI.
+- Contract: every write operation is sent to the mock switch, which only accepts the vendor form submission style (and drops the connection otherwise, as real hardware does), so any encoding mistake is caught here.
 
-## 验证情况
+## Verification status
 
-诚实地说清楚哪些测过、哪些没测：
+An honest account of what has and has not been tested:
 
-- **读取**：已在真机上（TL-SG2008D）逐项核对，和原厂页面一致。
-- **写入**：每个操作的提交方式都对照原厂页面的表单逐条核对过（[docs/protocol.md](docs/protocol.md)）。其中不改变配置的那部分在真机上执行过，设备回答“操作成功”，执行前后配置没有变化：端口配置、端口快捷设置、清空统计、环回保护、QoS 模式、端口优先级、限速、风暴抑制、端口镜像、802.1Q VLAN 的添加和删除、PVID、MAC 搜索、线缆检测、配置备份、固件的在线检查与冲突检测。
-- **没有在真机上执行过的写入**：保存配置、重启、恢复出厂、还原配置、升级固件、修改 IP、修改账户、云管理——它们会改动正在运行的设备。请求格式和上面实测过的操作出自同一类表单，但第一次使用时仍请**先备份配置**，并从无关紧要的操作开始（例如保存配置、修改一个没人用的端口）。
-- **多设备、指标导出、命令行**：在模拟环境里完整测试（自动化测试 + 浏览器实测）。面板同时管理多台真机的场景还没有实测过。
-- **新版 Web 界面的适配器**：没有在真机上验证过，所以只提供读取。你手上有这类设备的话，[帮忙验证](docs/adapters.md#你可以帮忙验证)只需要做读操作。
+- **Reads**: checked item by item on real hardware (TL-SG2008D) and identical to the vendor pages.
+- **Writes**: the submission format of every operation was checked against the vendor forms ([docs/protocol.md](docs/protocol.md)). The subset that does not change configuration was executed on the device, answered "operation successful", and left configuration unchanged: port settings, quick port settings, clear statistics, loop prevention, QoS mode, port priority, rate limiting, storm control, port mirroring, adding and removing 802.1Q VLANs, PVID, MAC search, cable diagnostics, configuration backup, and online firmware check and conflict detection.
+- **Writes not executed on real hardware**: save configuration, reboot, factory reset, restore configuration, firmware upgrade, change IP, change accounts, cloud management — these alter a running device. Their request format comes from the same form families as the verified operations, but on first use **back up the configuration first** and start with a low-impact operation (for example, saving configuration or changing an unused port).
+- **Multiple devices, metrics export, CLI**: fully tested in the mock environment (automated tests plus manual browser checks). Managing several real switches from one panel has not yet been exercised on hardware.
+- **Adapter for the newer web UI**: not verified on hardware, therefore read-only. If you own such a device, [help verify it](docs/adapters.md); only read operations are needed.
 
-## 已知限制与计划
+## Known limitations and roadmap
 
-- 只有一个管理员账号，没有多用户、权限分级和审计日志。
-- 实验性的 `tplink-json` 适配器是只读的。
-- 「未保存的修改」只记通过面板做的操作，面板之外的修改（原厂页面、商云 APP）它不知道；在别处保存过了要点一下「我已在别处保存」。
-- 命令行 `devices list` 的「状态」一列还不反映面板的轮询结果，要看设备的实际状态用 `switchctl status`。
-- PoE、光口这类功能：TL-SG2008D 没有，面板也就没做这些页面；同一页面体系的其它型号如果有，需要往规范模型里加字段并补页面。
+- A single administrator account: no multi-user support, roles or audit log.
+- The experimental `tplink-json` adapter is read-only.
+- Unsaved-change tracking only records operations made through the panel; it does not know about changes made elsewhere (vendor page, vendor cloud app). If you saved there, click "I already saved elsewhere" (or run `switchctl unsaved dismiss`).
+- The Status column of `switchctl devices list` does not reflect the panel's polling result yet; use `switchctl status` for the actual device state.
+- PoE and SFP features: the TL-SG2008D does not have them, so the panel does not include those pages. Other models on the same page family that have them would need new fields in the canonical model and new pages.
 
-计划中（也欢迎你来）：在真机上验证会改动设备的操作（保存、重启、还原、升级）；给新版界面的适配器补上写入（需要有人提供原厂界面的抓包）；更多厂商的适配器；PoE / 光口页面。
+Planned (contributions welcome): verifying device-modifying operations on hardware (save, reboot, restore, upgrade); adding write support to the newer-UI adapter (requires packet captures from such a device); adapters for more vendors; PoE / SFP pages.
 
-## 参与贡献
+## Contributing
 
-发现问题、想加新设备、想改界面都欢迎——见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请私下报告，见 [SECURITY.md](SECURITY.md)。
+Bug reports, new device support and UI changes are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
-**文档**：[架构](docs/architecture.md) · [适配器与如何接入新设备](docs/adapters.md) · [设备接口协议](docs/protocol.md) · [HTTP 接口与指标](docs/api.md) · [命令行](docs/cli.md) · [安全模型](docs/security.md) · [更新日志](CHANGELOG.md)
+**Documentation**: [architecture](docs/architecture.md) · [adapters and adding a new device](docs/adapters.md) · [device protocol](docs/protocol.md) · [HTTP API and metrics](docs/api.md) · [CLI](docs/cli.md) · [security model](docs/security.md) · [changelog](CHANGELOG.md)
 
-## 从 1.x 升级
+## Upgrading from 1.x
 
-2.0 把面板从“一台设备的页面”改成了“多设备的面板”，有几点不兼容：
+Version 2.0 turned the panel from a single-device page into a multi-device panel, with these breaking changes:
 
-- **面板有了自己的账号。** 第一次打开需要创建管理员账号，不再用交换机的账号登录。
-- **交换机在界面里添加。** 环境变量 `SWITCH_URL` 和 `config.json` 里的 `switchUrl` 不再使用。
-- **数据保存在 `app/data/`。** 请别把它提交到版本库。
-- **HTTP 接口的路径变了**（设备相关的接口都在 `/api/devices/<id>/…` 下），防跨站请求头的值从 `switch-panel` 改成了 `netpanel`。如果你写过调用接口的脚本，请对照 [docs/api.md](docs/api.md) 调整。
+- **The panel has its own account.** The first launch asks you to create an administrator account; switch credentials no longer log you in to the panel.
+- **Switches are added in the UI.** The `SWITCH_URL` environment variable and `switchUrl` in `config.json` are no longer used.
+- **Data lives in `app/data/`.** Do not commit it to version control.
+- **HTTP API paths changed** (device endpoints now live under `/api/devices/<id>/...`), and the CSRF request header value changed from `switch-panel` to `netpanel`. If you wrote scripts against the API, adjust them according to [docs/api.md](docs/api.md).
 
 ### 2.0.0 → 2.0.1
 
-2.0.0 把 33 个写操作里的 22 个（外加配置备份）用 POST 发送，而原厂页面是用 GET 提交这些表单的。
-交换机只认原厂的方式，遇到别的方式会直接断开连接，所以这些操作在真机上不会生效（面板提示“结果未知”）；
-读取、界面、指标、命令行不受影响。2.0.1 已修正，升级只需要更新代码并重启面板，数据目录不用动。
+2.0.0 sent 22 of the 33 write operations (plus configuration backup) as POST, while the vendor pages submit those forms with GET. The switch only accepts the vendor method and drops the connection otherwise, so those operations did not take effect on real hardware (the panel reported "outcome unknown"). Reads, the UI, metrics and the CLI were unaffected. Fixed in 2.0.1; upgrading only requires updating the code and restarting the panel — the data directory is unchanged.
 
 ### 2.0.1 → 2.1.0
 
-没有不兼容的改动，更新代码、重启面板即可。2.1.0 新增「未保存的修改」提醒（数据目录里多一个 `unsaved.json`），并修正了一处会误导人的地方：交换机在响应里明确表示没接受时，旧版本仍然提示成功，现在会报错并带上交换机的原话。详见 [CHANGELOG](CHANGELOG.md)。
+No breaking changes; update the code and restart. 2.1.0 adds unsaved-change tracking (a new `unsaved.json` in the data directory) and fixes a misleading behaviour: when a switch explicitly said it had not accepted an operation, the old version still reported success; it now returns an error including the switch's own message. See the [changelog](CHANGELOG.md).
 
-## 许可证
+## License
 
-[MIT](LICENSE)。
+MIT — see [LICENSE](LICENSE).
 
-## 免责声明
+## Disclaimer
 
-本项目按“现状”提供，不附带任何担保。用它修改配置、重启或升级固件造成的网络中断、配置丢失或设备故障，由使用者自行承担。动手前先备份配置。
+This project is provided "as is", without warranty of any kind. Network outages, lost configuration or device damage caused by using it to change configuration, reboot or upgrade firmware are the user's own responsibility. Back up configuration before making changes.
