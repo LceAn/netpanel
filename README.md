@@ -167,6 +167,8 @@ Reads, configuration changes, backups, VLANs, QoS and firmware checks all suppor
 
 ## Prometheus metrics
 
+Overview and packet counters have independent sample times. An online switch can have stale readings. The dashboard marks these as **待更新** and excludes old rates from totals. Concurrent tabs share one in-flight read per switch and sample type. See [freshness metrics](docs/api.md).
+
 ```text
 GET /metrics        requires a Bearer token (Settings → Show, or switchctl token)
 ```

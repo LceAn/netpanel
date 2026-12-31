@@ -33,6 +33,8 @@ export function healthOf(err) {
 }
 
 const sum = (ports, key) => (ports ?? []).reduce((n, p) => n + (Number(p[key]) || 0), 0);
+const fresh = (at, intervalSec, now) => at > 0 && now >= at && now - at < intervalSec * 2000;
+const obsoleteSample = () => new AppError('设备状态已变化，请刷新后重试', 'CONFLICT');
 
 /**
  * 设备侧的错误不用 HTTP 401。401 是"面板登录态失效"的状态码, 前端一看到就会回到面板登录页 ——
@@ -83,6 +85,8 @@ export class DeviceManager extends EventEmitter {
         timer: null,
         inflight: null,
         lastStatsAt: 0,
+        lastOverviewAt: null,
+        samples: new Map(), // 概览和统计分别合并读取。连接作废时整体换新。
         lastSampleAt: 0,
         print: null, // 建立连接时设备记录的指纹 (#fingerprint), 用来发现连接参数被改过
         lastUptime: null, // 上一次轮询到的运行时间 (秒), 用来发现设备重启过
@@ -137,20 +141,25 @@ export class DeviceManager extends EventEmitter {
 
   // ── 连接 ────────────────────────────────────────────────────────────
 
+  #reconcile(rt, rec) {
+    if (rt.conn && rt.print !== this.#fingerprint(rec)) void this.#drop(rt);
+  }
+
   #connect(rt) {
     const rec = this.store.get(rt.id);
     const print = this.#fingerprint(rec);
     // 设备记录被改过: 旧连接作废 (#drop 一进入就把 rt.conn 置空, 退出登录在后台完成)
-    if (rt.conn && rt.print !== print) void this.#drop(rt);
+    this.#reconcile(rt, rec);
     if (!rt.conn) {
       rt.print = print;
-      rt.conn = (async () => {
+      const pending = (async () => {
         const adapter = this.adapters.get(rec.adapter);
         return adapter.create({ url: rec.url, credentials: this.store.credentials(rt.id) });
       })().catch((err) => {
-        rt.conn = null; // 建立失败就不留着一个失败的 Promise, 下次重试
+        if (rt.conn === pending) rt.conn = null; // 旧连接的失败不能覆盖新连接
         throw err;
       });
+      rt.conn = pending;
     }
     return rt.conn;
   }
@@ -159,11 +168,62 @@ export class DeviceManager extends EventEmitter {
   async #drop(rt) {
     const pending = rt.conn;
     rt.conn = null;
+    rt.inflight = null;
+    rt.samples = new Map();
+    rt.overview = rt.stats = null;
+    rt.lastOverviewAt = null;
+    rt.lastStatsAt = 0;
     if (!pending) return;
     const conn = await pending.catch(() => null);
-    rt.overview = null;
-    rt.stats = null;
     await conn?.logout().catch(() => {});
+  }
+
+  #online(rt) {
+    rt.health = HEALTH.ONLINE;
+    rt.lastOk = Date.now();
+    rt.lastError = null;
+    rt.failures = 0;
+  }
+
+  // 只合并同一连接上同时到达的只读采样。等待并发空位的重复请求也复用同一 Promise。
+  #sample(rt, key) {
+    const samples = rt.samples;
+    if (samples.has(key)) return samples.get(key);
+    const ensureCurrent = () => {
+      if (rt.samples !== samples) throw obsoleteSample();
+      const rec = this.store.get(rt.id);
+      if (!rec.enabled || (rt.conn && rt.print !== this.#fingerprint(rec))) throw obsoleteSample();
+    };
+    const pending = this.#limiter(async () => {
+      ensureCurrent();
+      const connection = await this.#connect(rt);
+      ensureCurrent();
+      const response = await connection.read(key);
+      ensureCurrent();
+      const { data } = response;
+      if (key === 'overview') {
+        this.#checkReboot(rt, data);
+        rt.lastOverviewAt = Date.now();
+        this.#pushHistory(rt, data);
+        this.#rememberIdentity(rt, data);
+      } else {
+        rt.lastStatsAt = Date.now();
+      }
+      rt[key] = data;
+      this.#online(rt);
+      return response;
+    }).finally(() => samples.delete(key));
+    samples.set(key, pending);
+    return pending;
+  }
+
+  // 参数不合法、操作不支持、设备明确拒绝等不代表设备离线。
+  #handleFailure(rt, err) {
+    if (err instanceof AppError && ['BAD_PARAM', 'UNSUPPORTED', 'NOT_FOUND', 'BUSY', 'CONFLICT', 'REJECTED'].includes(err.code)) throw err;
+    rt.health = healthOf(err);
+    rt.lastError = err.message;
+    this.emit('change', rt.id);
+    throw deviceError(err);
   }
 
   /** 在一条设备连接上执行操作, 并根据结果更新健康状态。 */
@@ -171,19 +231,11 @@ export class DeviceManager extends EventEmitter {
     const adapter = this.adapters.get(this.store.get(rt.id).adapter);
     try {
       const result = await this.#limiter(async () => fn(await this.#connect(rt), adapter));
-      rt.health = HEALTH.ONLINE;
-      rt.lastOk = Date.now();
-      rt.lastError = null;
-      rt.failures = 0;
+      this.#online(rt);
       this.emit('change', rt.id);
       return result;
     } catch (err) {
-      // 参数不合法、操作不支持、设备明确拒绝这类"没有改动设备"的错误不改变设备的健康状态
-      if (err instanceof AppError && ['BAD_PARAM', 'UNSUPPORTED', 'NOT_FOUND', 'BUSY', 'CONFLICT', 'REJECTED'].includes(err.code)) throw err;
-      rt.health = healthOf(err);
-      rt.lastError = err.message;
-      this.emit('change', rt.id);
-      throw deviceError(err);
+      this.#handleFailure(rt, err);
     }
   }
 
@@ -191,6 +243,7 @@ export class DeviceManager extends EventEmitter {
     const rt = this.#rtFor(id);
     const rec = this.store.get(id);
     if (!rec.enabled) throw new AppError('这台设备已停用，请先在设备管理里启用', 'DISABLED', { status: 409 });
+    this.#reconcile(rt, rec);
     return { rt, rec, adapter: this.adapters.get(rec.adapter) };
   }
 
@@ -249,10 +302,11 @@ export class DeviceManager extends EventEmitter {
    */
   #poll(rt, force = false) {
     if (rt.inflight) return rt.inflight;
-    rt.inflight = this.#pollNow(rt, force).finally(() => {
-      rt.inflight = null;
+    const pending = this.#pollNow(rt, force).finally(() => {
+      if (rt.inflight === pending) rt.inflight = null;
     });
-    return rt.inflight;
+    rt.inflight = pending;
+    return pending;
   }
 
   async #pollNow(rt, force) {
@@ -276,26 +330,18 @@ export class DeviceManager extends EventEmitter {
       void this.#drop(rt);
       return;
     }
+    this.#reconcile(rt, rec);
     const started = Date.now();
+    const samples = rt.samples;
     try {
-      await this.#limiter(async () => {
-        const connection = await this.#connect(rt);
-        const overview = (await connection.read('overview')).data;
-        rt.overview = overview;
-        this.#checkReboot(rt, overview);
-        rt.health = HEALTH.ONLINE;
-        rt.lastOk = Date.now();
-        rt.lastError = null;
-        rt.failures = 0;
-        this.#pushHistory(rt, overview);
-        this.#rememberIdentity(rt, overview);
-        const every = this.#interval(rt, 'statsIntervalSec') * 1000;
-        if (!rt.stats || Date.now() - rt.lastStatsAt >= every) {
-          rt.stats = (await connection.read('stats')).data;
-          rt.lastStatsAt = Date.now();
-        }
-      });
+      await this.#sample(rt, 'overview');
+      if (samples !== rt.samples) return;
+      const every = this.#interval(rt, 'statsIntervalSec') * 1000;
+      if (!rt.stats || Date.now() < rt.lastStatsAt || Date.now() - rt.lastStatsAt >= every) {
+        await this.#sample(rt, 'stats');
+      }
     } catch (err) {
+      if (samples !== rt.samples || err.code === 'CONFLICT') return;
       const health = healthOf(err);
       rt.failures += 1;
       rt.lastError = err.message;
@@ -304,9 +350,9 @@ export class DeviceManager extends EventEmitter {
       rt.health = transient ? HEALTH.ONLINE : health;
       this.log(`[device ${rt.id}] ${health}: ${err.message}`);
     } finally {
-      this.#schedule(rt, Math.max(1000, this.#interval(rt, 'pollIntervalSec') * 1000 - (Date.now() - started)));
+      if (samples === rt.samples) this.#schedule(rt, Math.max(1000, this.#interval(rt, 'pollIntervalSec') * 1000 - (Date.now() - started)));
     }
-    this.emit('change', rt.id);
+    if (samples === rt.samples) this.emit('change', rt.id);
   }
 
   // ── 未保存的修改 ────────────────────────────────────────────────────
@@ -361,6 +407,8 @@ export class DeviceManager extends EventEmitter {
     if (current?.model === d.model && current?.firmware === d.firmware && current?.ports === ports && current?.mac) return;
     try {
       this.store.setIdentified(rt.id, { ...current, model: d.model, firmware: d.firmware, ports, mac: current?.mac || d.mac || '', hardware: current?.hardware || d.hardware || '' });
+      // 自己保存设备信息也会更新 updatedAt，连接参数实际没有改变。
+      rt.print = this.#fingerprint(this.store.get(rt.id));
     } catch (err) {
       this.log(`[device ${rt.id}] 记录设备信息失败: ${err.message}`);
     }
@@ -435,6 +483,12 @@ export class DeviceManager extends EventEmitter {
     const rt = this.#rtFor(id);
     const connectionChanged = ['url', 'adapter', 'username', 'password'].some((k) => patch[k] !== undefined && patch[k] !== '');
     if (connectionChanged || !rec.enabled) await this.#drop(rt);
+    else if (rt.conn && rt.print === this.#fingerprint(before)) rt.print = this.#fingerprint(rec);
+    if (rec.url !== before.url || rec.adapter !== before.adapter) {
+      rt.lastOk = rt.lastError = rt.lastUptime = null;
+      rt.history = [];
+      rt.lastSampleAt = 0;
+    }
     if (!rec.enabled) {
       clearTimeout(rt.timer);
       rt.timer = null;
@@ -469,6 +523,10 @@ export class DeviceManager extends EventEmitter {
     const overview = rt.overview;
     const ports = overview?.ports ?? [];
     const identified = rec.identified ?? {};
+    const defaults = this.settings.get();
+    const pollIntervalSec = rec.pollIntervalSec || defaults.pollIntervalSec;
+    const statsIntervalSec = defaults.statsIntervalSec;
+    const now = Date.now();
     return {
       id: rec.id,
       name: rec.name,
@@ -480,8 +538,12 @@ export class DeviceManager extends EventEmitter {
       enabled: rec.enabled,
       username: rec.username,
       hasSecret: rec.hasSecret,
-      pollIntervalSec: this.#interval(rt, 'pollIntervalSec'),
-      statsIntervalSec: this.#interval(rt, 'statsIntervalSec'),
+      pollIntervalSec,
+      statsIntervalSec,
+      overviewAt: rt.lastOverviewAt,
+      statsAt: rt.lastStatsAt || null,
+      overviewFresh: !!rec.enabled && fresh(rt.lastOverviewAt, pollIntervalSec, now),
+      statsFresh: !!rec.enabled && fresh(rt.lastStatsAt, statsIntervalSec, now),
       tags: rec.tags,
       notes: rec.notes,
       identified,
@@ -521,15 +583,16 @@ export class DeviceManager extends EventEmitter {
 
   /** 全部设备总览 (带最近的流量历史, 供总览页画迷你趋势)。 */
   dashboard() {
-    const devices = this.list().map((d) => ({ ...d, history: this.history(d.id).slice(-60) }));
+    const devices = this.list().map((d) => ({ ...d, history: this.#rtFor(d.id).history.slice(-60).map(h => ({ ...h })) }));
     const count = (state) => devices.filter((d) => d.health === state).length;
     // 离线 / 出错的设备, 它的端口状态是最后一次轮询时的旧数据, 不计入"在线端口"
-    const live = devices.filter((d) => d.health === HEALTH.ONLINE);
+    const live = devices.filter((d) => d.health === HEALTH.ONLINE && d.overviewFresh);
     return {
       devices,
       totals: {
         total: devices.length,
         online: count(HEALTH.ONLINE),
+        stale: count(HEALTH.ONLINE) - live.length,
         offline: count(HEALTH.OFFLINE),
         auth: count(HEALTH.AUTH),
         error: count(HEALTH.ERROR),
@@ -552,7 +615,7 @@ export class DeviceManager extends EventEmitter {
         device: this.describe(rec.id),
         ports: rt.overview?.ports ?? [],
         stats: rt.stats?.ports ?? [],
-        overviewAt: rt.lastOk,
+        overviewAt: rt.lastOverviewAt,
         statsAt: rt.lastStatsAt,
       };
     });
@@ -567,20 +630,26 @@ export class DeviceManager extends EventEmitter {
   async read(id, key, { live = false } = {}) {
     const { rt, adapter } = this.#parts(id);
     requireRead(adapter, key);
-    const cachedAt = key === 'overview' ? rt.lastOk : rt.lastStatsAt;
-    const maxAge = this.#interval(rt, key === 'overview' ? 'pollIntervalSec' : 'statsIntervalSec') * 1000 * 2;
-    if (!live && rt[key] && rt.health === HEALTH.ONLINE && cachedAt && Date.now() - cachedAt < maxAge) {
-      return { data: rt[key], cached: true, ageMs: Date.now() - cachedAt };
+    if (key !== 'overview' && key !== 'stats') {
+      const { data, tip } = await this.#use(rt, connection => connection.read(key));
+      return { data, tip: tip ?? '', cached: false, ageMs: 0 };
     }
-    const { data, tip } = await this.#use(rt, (connection) => connection.read(key));
-    if (key === 'overview' || key === 'stats') {
-      rt[key] = data;
-      if (key === 'overview') {
-        this.#pushHistory(rt, data);
-        this.#rememberIdentity(rt, data);
-      } else rt.lastStatsAt = Date.now();
+    const cachedAt = key === 'overview' ? rt.lastOverviewAt : rt.lastStatsAt;
+    const seconds = this.#interval(rt, key === 'overview' ? 'pollIntervalSec' : 'statsIntervalSec');
+    const now = Date.now();
+    if (!live && rt[key] && rt.health === HEALTH.ONLINE && fresh(cachedAt, seconds, now)) {
+      return { data: rt[key], cached: true, ageMs: now - cachedAt };
     }
-    return { data, tip: tip ?? '', cached: false, ageMs: 0 };
+    const samples = rt.samples;
+    try {
+      const { data, tip } = await this.#sample(rt, key);
+      if (rt.samples !== samples) throw obsoleteSample();
+      this.emit('change', rt.id);
+      return { data, tip: tip ?? '', cached: false, ageMs: 0 };
+    } catch (err) {
+      if (rt.samples !== samples) throw obsoleteSample();
+      this.#handleFailure(rt, err);
+    }
   }
 
   async readPages(id, keys) {

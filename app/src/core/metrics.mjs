@@ -24,7 +24,8 @@ const fmt = (value) => (Number.isFinite(value) ? (Number.isInteger(value) ? Stri
  */
 export function renderMetrics(devices, { now = Date.now(), version = 'unknown' } = {}) {
   const out = [];
-  const live = devices.filter((d) => d.device.health === ONLINE);
+  const online = devices.filter((d) => d.device.health === ONLINE);
+  const live = online.filter((d) => d.device.overviewFresh !== false);
   const id = (d) => ({ device: d.device.id, name: d.device.name });
   const port = (d, p) => ({ ...id(d), port: String(p.id) });
   const byHealth = (state) => devices.filter((d) => d.device.health === state).length;
@@ -55,6 +56,11 @@ export function renderMetrics(devices, { now = Date.now(), version = 'unknown' }
   group('gauge', 'switch_last_poll_timestamp_seconds', '最近一次成功轮询的时间 (Unix 秒); 从未成功过则不输出。',
     devices.filter((d) => d.overviewAt).map((d) => [id(d), Math.floor(d.overviewAt / 1000)]));
 
+  group('gauge', 'switch_overview_fresh', '在线设备的概览是否在两个轮询周期内采集。',
+    online.map((d) => [id(d), d.device.overviewFresh ? 1 : 0]));
+  group('gauge', 'switch_stats_fresh', '在线设备的统计是否在两个统计周期内采集。',
+    online.map((d) => [id(d), d.device.statsFresh ? 1 : 0]));
+
   group('gauge', 'switch_uptime_seconds', '设备开机以来的秒数。', live.filter((d) => d.device.uptime != null).map((d) => [id(d), d.device.uptime]));
   group('gauge', 'switch_ports_up', '有链路的端口数。', live.map((d) => [id(d), d.device.portsUp]));
   group('gauge', 'switch_rx_rate_bytes', '全部端口接收速率合计, 字节 / 秒。', live.map((d) => [id(d), d.device.rxKbps * BYTES]));
@@ -75,7 +81,7 @@ export function renderMetrics(devices, { now = Date.now(), version = 'unknown' }
   gauge('switch_port_rx_rate_bytes', '端口接收速率, 字节 / 秒。', (p) => (p.rxKbps ?? 0) * BYTES);
   gauge('switch_port_tx_rate_bytes', '端口发送速率, 字节 / 秒。', (p) => (p.txKbps ?? 0) * BYTES);
 
-  const withStats = live.filter((d) => d.stats.length);
+  const withStats = online.filter((d) => d.device.statsFresh !== false && d.stats.length);
   const statRows = (pick) => withStats.flatMap((d) => d.stats.map((s) => [port(d, s), pick(s)]));
   group('counter', 'switch_port_rx_packets_total', '端口累计接收的正常包数 (设备重启后清零)。', statRows((s) => s.rxGood ?? 0));
   group('counter', 'switch_port_tx_packets_total', '端口累计发送的正常包数 (设备重启后清零)。', statRows((s) => s.txGood ?? 0));

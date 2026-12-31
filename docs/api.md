@@ -92,7 +92,7 @@ curl -s -b jar.txt http://127.0.0.1:8208/api/dashboard
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/devices` | `{ devices: [Device] }` |
-| `GET /api/dashboard` | `{ devices: [Device + history: [{ t, rx, tx, up }]（最近 60 个采样点）], totals: { total, online, offline, auth, error, disabled, unknown, portsUp, ports, rxKbps, txKbps } }`。离线设备的端口和流量不计入合计 |
+| `GET /api/dashboard` | `{ devices: [Device + history: [{ t, rx, tx, up }]（最近 60 个采样点）], totals: { total, online, stale, offline, auth, error, disabled, unknown, portsUp, ports, rxKbps, txKbps } }`。`stale` 为在线但没有新鲜概览的台数。只有在线且概览新鲜的设备参与在线端口和流量合计 |
 | `POST /api/probe` | `{ url }` → `{ url, adapter: { id, name, maturity } \| null, adapters: […] }`。不带凭据，只看这个地址上像是哪类设备 |
 | `POST /api/devices/test` | `{ url, username, password, adapter? }` → `{ adapter, identified: { model, firmware, hardware, mac, ports, description } }`。真的登录一次，读完立刻退出；**不保存** |
 | `POST /api/devices` | 添加设备：`test` 的参数 + `name`（必填、唯一）、`tags[]`、`notes`、`pollIntervalSec`（5–3600，省略用默认）、`enabled`（默认 `true`）→ Device。识别成功才保存 |
@@ -187,7 +187,9 @@ scrape_configs:
 | `netpanel_devices{health}` | gauge | 各健康状态的设备数 |
 | `switch_up{device,name}` | gauge | 最近一次轮询是否成功。离线 / 凭据失效 / 出错为 0；还没轮询过和已停用的设备不输出 |
 | `switch_info{device,name,adapter,vendor,model,firmware,hardware}` | gauge | 设备信息（恒为 1） |
-| `switch_last_poll_timestamp_seconds{device,name}` | gauge | 最近一次成功轮询的时间 |
+| `switch_last_poll_timestamp_seconds{device,name}` | gauge | 上次成功读取概览的 Unix 秒数，连通性检查不更新此时间 |
+| `switch_overview_fresh{device,name}` | gauge | 在线设备的概览样本在两个概览周期内为 1，否则为 0 |
+| `switch_stats_fresh{device,name}` | gauge | 在线设备的统计样本在两个统计周期内为 1，否则为 0 |
 | `switch_uptime_seconds{device,name}` | gauge | 设备运行时间 |
 | `switch_ports_up{device,name}` | gauge | 有链路的端口数 |
 | `switch_rx_rate_bytes` / `switch_tx_rate_bytes{device,name}` | gauge | 全部端口的接收 / 发送速率合计，字节 / 秒 |
@@ -203,6 +205,8 @@ scrape_configs:
 | `switch_port_stats_age_seconds{…}` | gauge | 端口统计数据距现在多少秒 |
 
 离线设备只输出 `switch_up 0` 和静态信息——它的端口状态是最后一次成功轮询时的旧数据，不当作当前值导出。
+
+设备描述的 `overviewAt` 和 `statsAt` 分别记录两种样本的 Unix 毫秒时间，无数据为 `null`。`overviewFresh` 和 `statsFresh` 分开计算。超过两个对应轮询周期、系统时间回拨到样本之前或设备已停用时，该字段为 `false`。采样过期的速率或包计数暂停输出，下一次有效采样后恢复。`lastOk` 仍表示任何成功访问的时间。
 
 常用的查询：
 

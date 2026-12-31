@@ -176,3 +176,16 @@ test('面板自身的指标', () => {
   assert.equal(families.get('netpanel_build_info').samples[0].labels.version, '1.2.3');
   assert.equal(families.get('netpanel_devices').samples.length, 0, '没有设备时没有样本, 但声明仍然在 (指标名保持稳定)');
 });
+
+test('过期数据不产生实时流量或计数，连通状态和时间戳仍然可见', () => {
+  const stale = renderMetrics([snap(device({ overviewFresh: false, statsFresh: false }), PORTS, STATS)], NOW);
+  assert.match(stale, /^switch_up\{.*\} 1$/m);
+  assert.match(stale, /^switch_overview_fresh\{.*\} 0$/m);
+  assert.match(stale, /^switch_stats_fresh\{.*\} 0$/m);
+  assert.match(stale, /^switch_last_poll_timestamp_seconds\{.*\} 1700000000$/m);
+  assert.doesNotMatch(stale, /^switch_(rx_rate_bytes|port_up|port_rx_packets_total)\{/m);
+  const current = renderMetrics([snap(device({ overviewFresh: true, statsFresh: false }), PORTS, STATS)], NOW);
+  assert.match(current, /^switch_port_up\{/m);
+  assert.doesNotMatch(current, /^switch_port_rx_packets_total\{/m);
+  parse(current);
+});

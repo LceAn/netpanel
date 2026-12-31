@@ -939,6 +939,8 @@ dialog.modal.wide { width: min(720px, calc(100vw - 32px)); }
 .d-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; }
 .d-note.offline, .d-note.error { color: var(--danger); }
 .d-note.auth, .d-note.disabled { color: var(--fast); }
+.d-note.online { color: var(--fast); }
+.snapshot-warning { margin: 0; padding: 10px 14px; color: var(--fast); border: 1px solid currentColor; border-radius: 10px; }
 .chip-tag {
   display: inline-block;
   padding: 0 7px;

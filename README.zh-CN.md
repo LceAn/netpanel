@@ -167,6 +167,8 @@ Windows PowerShell 里环境变量写成 `$env:NETPANEL_PASSWORD='…'`，其余
 
 ## Prometheus 指标
 
+总览与包计数分别记录采样时间。在线设备的概览超过两个轮询周期未更新，可点「待更新」筛选。旧流量退出合计，表格和卡片显示占位符。面板刷新失败时提示上次快照。多个页面同时读取同一设备的同类样本，只发起一次读取。详见[指标说明](docs/api.md)。
+
 ```text
 GET /metrics        需要 Bearer 令牌（设置页 → 显示，或 switchctl token）
 ```

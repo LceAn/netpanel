@@ -460,3 +460,119 @@ test('不需要另外保存的设备 (适配器没有 needsSave 能力): 不跟�
     cleanup(ctx);
   }
 });
+
+// Hold a connection in memory so these tests never open a socket.
+async function withSampleDevice(t) {
+  const world = makeWorld();
+  const ctx = makeManager(world, { settings: { get: () => ({ pollIntervalSec: 5, statsIntervalSec: 15 }) } });
+  const mgr = ctx.mgr;
+  t.after(async () => { await mgr.stop(); cleanup(ctx); });
+  const d = world.makeDevice('http://192.0.2.40');
+  world.devices.set(d.url, d);
+  const { id } = await mgr.add({ name: '模拟设备', url: d.url, adapter: 'fake', username: 'admin', password: 'pw' });
+  await mgr.refresh(id);
+  d.reads.length = 0;
+  return { mgr, d, id, conn: world.connections.at(-1) };
+}
+
+test('概览采样时间独立于连通性和统计，过期样本不参加合计', async (t) => {
+  const { mgr, d, id } = await withSampleDevice(t);
+  const first = mgr.metricsSnapshot()[0].overviewAt;
+  let now = first + 10_001;
+  t.mock.method(Date, 'now', () => now);
+  await mgr.ping(id);
+  const snapshot = mgr.metricsSnapshot()[0];
+  assert.equal(snapshot.device.lastOk, now);
+  assert.equal(snapshot.overviewAt, first);
+  assert.equal(snapshot.device.overviewFresh, false);
+  assert.equal(snapshot.device.statsFresh, true);
+  const { totals } = mgr.dashboard();
+  assert.equal(totals.online, 1);
+  assert.equal(totals.stale, 1);
+  assert.equal(totals.portsUp, 0);
+  assert.equal(totals.rxKbps, 0);
+  assert.equal((await mgr.read(id, 'overview')).cached, false);
+  assert.equal((await mgr.read(id, 'stats')).cached, true);
+  assert.deepEqual(d.reads, ['overview']);
+  now += 21_000;
+  await mgr.read(id, 'overview', { live: true });
+  assert.equal(mgr.describe(id).statsFresh, false);
+  now = first - 30_000;
+  assert.equal((await mgr.read(id, 'overview')).cached, false, '系统时间回拨时不得返回负缓存年龄');
+});
+
+test('同一设备同类实时采样跨标签页和后台共享，不合并后续调用或不同页面', async (t) => {
+  const { mgr, d, id } = await withSampleDevice(t);
+  const live = key => mgr.read(id, key, { live: true });
+  const results = await Promise.all([mgr.refresh(id), ...Array.from({ length: 24 }, () => live('overview')),
+    ...Array.from({ length: 12 }, () => live('stats')), live('system'), live('system')]);
+  assert.equal(results[1].data.ports.length, d.ports.length);
+  assert.equal(results.at(25).data.ports[0].rxGood, 1);
+  assert.deepEqual(d.reads.sort(), ['overview', 'stats', 'system', 'system']);
+  await live('overview');
+  assert.equal(d.reads.filter(key => key === 'overview').length, 2);
+});
+
+test('同类读取失败一起结束，下一次可独立重试', async (t) => {
+  const { mgr, conn, id } = await withSampleDevice(t);
+  const read = conn.read.bind(conn);
+  let count = 0;
+  conn.read = async key => {
+    count++;
+    if (count === 1) throw new AppError('模拟超时', 'TIMEOUT');
+    return read(key);
+  };
+  const load = () => mgr.read(id, 'overview', { live: true });
+  const attempts = await Promise.allSettled([load(), load(), load()]);
+  assert.deepEqual(attempts.map(item => item.reason?.code), ['TIMEOUT', 'TIMEOUT', 'TIMEOUT']);
+  assert.equal((await load()).cached, false);
+  assert.equal(count, 2);
+  assert.equal(mgr.describe(id).health, HEALTH.ONLINE);
+});
+
+test('停用期间到达的旧采样不再更新端口、统计或健康状态', async (t) => {
+  const { mgr, conn, id } = await withSampleDevice(t);
+  let release, started;
+  const wait = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const read = conn.read.bind(conn);
+  conn.read = async key => { started(); await wait; return read(key); };
+  const pending = mgr.read(id, 'overview', { live: true });
+  await ready;
+  await mgr.update(id, { enabled: false });
+  release();
+  await assert.rejects(pending, failsWith('CONFLICT'));
+  const snapshot = mgr.metricsSnapshot()[0];
+  assert.equal(snapshot.device.health, HEALTH.DISABLED);
+  assert.equal(snapshot.overviewAt, null);
+  assert.deepEqual(snapshot.ports, []);
+  assert.deepEqual(snapshot.stats, []);
+  await mgr.update(id, { enabled: true });
+  assert.equal((await mgr.read(id, 'overview')).cached, false);
+});
+
+test('已停用的后台轮询不覆盖新连接的采样，改名保留样本', async (t) => {
+  const { mgr, d, id, conn } = await withSampleDevice(t);
+  let release, started;
+  const wait = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const read = conn.read.bind(conn);
+  conn.read = async key => {
+    const data = await read(key);
+    started();
+    await wait;
+    return data;
+  };
+  const old = mgr.refresh(id);
+  await ready;
+  await mgr.update(id, { enabled: false });
+  await mgr.update(id, { enabled: true });
+  d.ports = [];
+  assert.equal((await mgr.refresh(id)).portsUp, 0);
+  release();
+  await old;
+  await mgr.update(id, { name: '新名称' });
+  assert.equal((await mgr.read(id, 'overview')).cached, true);
+  assert.equal(mgr.describe(id).portsUp, 0);
+  assert.equal(mgr.describe(id).name, '新名称');
+});
